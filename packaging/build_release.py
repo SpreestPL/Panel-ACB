@@ -224,6 +224,8 @@ def build(target, version, mode="online"):
     print(f"{cfg['label']} ({mode}):")
     with zipfile.ZipFile(tmp, "w") as z:
         add_file(z, f"{top}/app/acs_panel.py", open(os.path.join(ROOT, "acs_panel.py"), "rb").read())
+        # języki interfejsu (bez pliku panel działa tylko po polsku)
+        add_file(z, f"{top}/app/translations.json", open(os.path.join(ROOT, "translations.json"), "rb").read())
         start = {"windows": f"{var['start']}.bat", "macos": f"{var['start']}.command"}.get(target, var["start_linux"])
         text = fill(template(f"INSTRUKCJA-{cfg['label']}.txt"), var, version, start=start)
         # Notatnik i edytory na Windows/macOS lepiej znoszą CRLF / BOM

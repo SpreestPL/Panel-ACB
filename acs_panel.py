@@ -37,6 +37,8 @@ Zmienne środowiskowe (opcjonalnie):
     ACS_TRUST_PROXY=1 - panel stoi za serwerem pośredniczącym (np. Caddy): adres klienta z X-Forwarded-For
     ACS_SESSION_HOURS - po ilu godzinach bezczynności sesja wygasa (12)
     ACS_AUTOCONNECT_DELAY - po ilu sekundach od startu łączyć kontrolery z automatycznym łączeniem (65)
+    ACS_LANG - język interfejsu, gdy przeglądarka nie ma wybranego: pl, en, ro, bg, hu (domyślnie język
+               przeglądarki; bez tłumaczenia - polski)
 """
 
 import os
@@ -76,19 +78,58 @@ import http.client
 
 APP_VERSION = "2.11.0"
 
-# Tłumaczenia interfejsu
+# Języki interfejsu. Tłumaczenia (translations.json obok programu) są kluczowane polskim tekstem;
+# {0}, {1}… w kluczu to fragment zmienny. Interfejs tłumaczy w przeglądarce (I18N_JS) teksty strony,
+# atrybuty, okna alert/confirm i komunikaty serwera - kod panelu pisze dalej po polsku.
+# Brakujące tłumaczenia wypisuje: python3 tools/i18n_extract.py
+LANGS = {"pl": "Polski", "en": "English", "ro": "Română", "bg": "Български", "hu": "Magyar"}
+LANG_COOKIE = "acb_lang"
+DEFAULT_LANG = os.environ.get("ACS_LANG", "").strip().lower()      # np. ACS_LANG=ro - język bez wyboru w przeglądarce
 _TRANSLATIONS = {}
+_I18N_CACHE = {}
+
+
 def _load_translations():
     global _TRANSLATIONS
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "translations.json")
     try:
-        trans_file = os.path.join(os.path.dirname(__file__), "translations.json")
-        with open(trans_file, 'r', encoding='utf-8') as f:
-            _TRANSLATIONS = json.load(f)
-    except Exception as e:
-        print(f"Ostrzeżenie: nie można załadować translations.json: {e}", file=sys.stderr)
-        _TRANSLATIONS = {"pl": {}, "en": {}, "ro": {}, "bg": {}, "hu": {}}
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        _TRANSLATIONS = {lg: data.get(lg) or {} for lg in LANGS if lg != "pl"}
+    except (OSError, ValueError) as e:
+        print(f"Uwaga: brak tłumaczeń interfejsu ({path}: {e}) - panel będzie tylko po polsku", file=sys.stderr)
+        _TRANSLATIONS = {}
+
 
 _load_translations()
+_TR_PAT = {}
+
+
+def _tr(text, lang=None):
+    """Tekst w języku zapytania - dla plików, których nie tłumaczy przeglądarka (CSV). Dopasowanie jak w I18N_JS:
+    dokładny klucz albo wzorzec z {n}, bez sklejania kawałków."""
+    lang = lang or getattr(_REQ, "lang", "pl")
+    d = _TRANSLATIONS.get(lang)
+    if not d or not text:
+        return text
+    if text in d:
+        return d[text]
+    pats = _TR_PAT.get(lang)
+    if pats is None:
+        pats = []
+        for k, v in d.items():
+            if "{" in k and "<" not in k:
+                parts = [x for x in re.split(r"(\{\d+\})", k) if x]
+                rx = "^" + "".join("(.*?)" if re.fullmatch(r"\{\d+\}", x) else re.escape(x) for x in parts) + "$"
+                pats.append((re.compile(rx), [int(n) for n in re.findall(r"\{(\d+)\}", k)], v))
+        pats.sort(key=lambda x: -len(re.sub(r"\{\d+\}", "", x[2])))
+        _TR_PAT[lang] = pats
+    for rx, order, v in pats:
+        m = rx.match(text)
+        if m:
+            return re.sub(r"\{(\d+)\}", lambda x: m.group(order.index(int(x.group(1))) + 1)
+                          if int(x.group(1)) in order else "", v)
+    return text
 
 # Tryb pracy panelu (ACS_MODE):
 #   online  - panel jest stale połączony z kontrolerem i pracuje w tle: przełącza PIN-y kart przy kilku
@@ -4380,19 +4421,21 @@ def worktime_csv(q):
     rep = worktime(q)
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
-    w.writerow(["Dział", "Pracownik", "Nr karty", "Data", "Wejście", "Wyjście", "Czas (h:mm)", "Minuty", "Uwagi"])
-    notes = {"ongoing": "w środku (liczone do chwili raportu)", "no_out": "brak odbicia przy wyjściu - nie liczone"}
+    w.writerow([_tr(x) for x in ("Dział", "Pracownik", "Nr karty", "Data", "Wejście", "Wyjście", "Czas (h:mm)", "Minuty",
+                                  "Uwagi")])
+    notes = {"ongoing": _tr("w środku (liczone do chwili raportu)"),
+             "no_out": _tr("brak odbicia przy wyjściu - nie liczone")}
     for r in rep["rows"]:
         base = [r["dept"] or "", r["name"], r["card"]]
         for d in r["days"]:
             for s_ in d["sessions"]:
-                extra = [notes.get(s_["state"], "")] + [f"korekta ({m['login']}): {m['note']}" for m in s_["manual"]]
+                extra = [notes.get(s_["state"], "")] + [_tr(f"korekta ({m['login']}): {m['note']}") for m in s_["manual"]]
                 if d.get("late"):
-                    extra.append(f"spóźnienie {d['late']} min")
+                    extra.append(_tr(f"spóźnienie {d['late']} min"))
                 w.writerow(base + [d["date"], s_["in"][11:], s_["out"][11:],
                                    _hm(s_["seconds"]), s_["seconds"] // 60, "; ".join(x for x in extra if x)])
             for t in d["stray"]:
-                w.writerow(base + [d["date"], "", t[11:], "", "", "brak odbicia przy wejściu - nie liczone"])
+                w.writerow(base + [d["date"], "", t[11:], "", "", _tr("brak odbicia przy wejściu - nie liczone")])
         summary = [f"dni z pracą: {r['days_worked']}", f"nadgodziny: {_hm(r['overtime'])}"]
         if r["balance"] is not None:
             summary += [f"norma: {_hm(r['norm_seconds'])}", f"saldo: {_hm(r['balance'])}"]
@@ -4400,7 +4443,7 @@ def worktime_csv(q):
             summary.append(f"spóźnienia: {r['late_count']} ({r['late_minutes']} min)")
         if r["absent"]:
             summary.append(f"dni robocze bez odbić: {len(r['absent'])}")
-        w.writerow(base + ["RAZEM", "", "", _hm(r["seconds"]), r["seconds"] // 60, "; ".join(summary)])
+        w.writerow(base + [_tr("RAZEM"), "", "", _hm(r["seconds"]), r["seconds"] // 60, "; ".join(_tr(x) for x in summary)])
     return rep, "\ufeff" + buf.getvalue()
 
 
@@ -5153,7 +5196,9 @@ WEEKDAY_NAMES = ("pon", "wt", "śr", "czw", "pt", "sob", "nd")
 
 def _print_page(title, body):
     esc = html.escape
-    return (f"<!doctype html><html lang='pl'><head><meta charset='utf-8'><title>{esc(title)} · Spreest - Panel ACB</title><link rel='icon' href='/favicon.png'>"
+    lang = getattr(_REQ, "lang", "pl")
+    return (f"<!doctype html><html lang='{lang}'><head><meta charset='utf-8'><script src='/i18n.js?lang={lang}&amp;v={APP_VERSION}'></script>"
+            f"<title>{esc(title)} · Spreest - Panel ACB</title><link rel='icon' href='/favicon.png'>"
             f"<style>{PRINT_CSS}</style></head><body><div class='bar'><button onclick='print()'>🖨️ Drukuj / zapisz PDF</button>"
             f"<span class='muted small'>W oknie drukowania wybierz „Zapisz jako PDF”, aby zapisać plik.</span></div>"
             f"{body}</body></html>")
@@ -5976,7 +6021,6 @@ def active_state(q):
 
 # ścieżka -> (funkcja, minimalna rola)
 ROUTES_GET = {
-    "/api/i18n": (lambda q: {"translations": _TRANSLATIONS.get(_b(q, "lang", "pl"), _TRANSLATIONS.get("pl", {}))}, ""),
     "/api/subnet": (lambda q: {"subnet": local_subnet()}, "admin"),
     "/api/active": (active_state, "viewer"),
     "/api/saved": (lambda q: saved_list(), "viewer"),
@@ -6204,6 +6248,20 @@ class Handler(BaseHTTPRequestHandler):
                 return v
         return ""
 
+    def _lang(self):
+        """Język interfejsu: wybór zapisany w ciasteczku, a bez niego ACS_LANG albo język przeglądarki
+        (polski, gdy przeglądarka go zna)."""
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == LANG_COOKIE and v in LANGS:
+                return v
+        if DEFAULT_LANG in LANGS:
+            return DEFAULT_LANG
+        tags = [t.split(";")[0].strip().lower()[:2] for t in (self.headers.get("Accept-Language") or "").split(",")]
+        if "pl" in tags:
+            return "pl"
+        return next((t for t in tags if t in LANGS), "pl")
+
     def _cookie(self, token, max_age):
         return (f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}"
                 + ("; Secure" if self._secure() else ""))
@@ -6226,7 +6284,7 @@ class Handler(BaseHTTPRequestHandler):
                    "application/json; charset=utf-8", headers)
 
     def _begin(self):
-        _REQ.ip, _REQ.local = self._ip(), self._local()
+        _REQ.ip, _REQ.local, _REQ.lang = self._ip(), self._local(), self._lang()
         _REQ.session = LOCAL_SESSION if AUTH_DISABLED else session_get(self._token())
         return _REQ.session
 
@@ -6251,8 +6309,13 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         sess = self._begin()
         if u.path in ("/", "/index.html"):
-            return self._send(200, PAGE.replace("{{VERSION}}", APP_VERSION).encode("utf-8"), "text/html; charset=utf-8",
+            lang = self._lang()
+            page = PAGE.replace("{{VERSION}}", APP_VERSION).replace("{{LANG}}", lang)
+            return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8",
                               [("Content-Security-Policy", "frame-ancestors 'none'")])
+        if u.path == "/i18n.js":
+            return self._send(200, i18n_script(_b(parse_qs(u.query), "lang") or self._lang()),
+                              "application/javascript; charset=utf-8")
         if u.path in ASSETS:
             return self._send(200, ASSETS[u.path], "image/png")
         if u.path == "/api/version":
@@ -6717,10 +6780,167 @@ ICON_BIG_PNG = base64.b64decode(
     "H4mVWgV62A+bmLVzoygWDkWwQGt9sBBithAyPnRwgPbzn6akiIFjCHMvtVYZrfVbQojFaB7UofDD6ZWv9GxKkDcH0KyndYcuwIo3"
     "7bC9FdQ7Ccc5WEuxrVZaITisVsdj+DKsWSE0Oo3mISGFFEq/qW17sVsSSzPdr72+/j0fhoMJl/8P9oHfbrSK2kwAAAAASUVORK5C"
     "YII=")
+# Silnik tłumaczeń interfejsu - ładowany w <head> strony i wydruków razem ze słownikiem języka
+# (/i18n.js?lang=xx). Tłumaczy węzły tekstowe i atrybuty (placeholder, title…) w chwili, gdy trafiają do
+# dokumentu (MutationObserver), okna alert/confirm/prompt i tytuł karty. Element, którego potomkowie są
+# samymi znacznikami „w linii” (<b>, <code>, <a>… bez id), tłumaczy w całości (klucz jak w tools/i18n_extract.py).
+# Klucz z {n} to wzorzec: {n} łapie fragment bez znaczników, złapany fragment też jest tłumaczony (np. komunikat
+# serwera wklejony w „Błąd: {0}”).
+I18N_JS = r"""(function(){
+var L=window.I18N_LANG||'pl',D=window.I18N_DICT||{};
+document.documentElement.lang=L;
+window.T=function(s){return s;};
+if(L==='pl')return;
+var EX=new Map(),BK=new Map(),WILD=[],RPAT=[],memo=new Map(),done=new WeakMap();
+var INLINE={B:1,STRONG:1,I:1,EM:1,CODE:1,A:1,SPAN:1,SMALL:1,KBD:1,U:1,SUP:1,SUB:1,BR:1,MARK:1};
+var ATTRS=['placeholder','title','aria-label','alt'];
+function esc(s){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
+function norm(s){return s.replace(/\s+/g,' ').trim();}
+Object.keys(D).forEach(function(k){
+  var v=D[k];if(!v)return;
+  if(!/\{\d+\}/.test(k)){EX.set(k,v);return;}
+  var order=[],re='^'+k.split(/(\{\d+\})/).map(function(p){var m=/^\{(\d+)\}$/.exec(p);if(m){order.push(+m[1]);return '([^<>]*?)';}return esc(p);}).join('')+'$';
+  re=re.replace(/^\^\(\[\^<>\]\*\?\) /,'^([^<>]*?) ?').replace(/ \(\[\^<>\]\*\?\)\$$/,' ?([^<>]*?)$');
+  var pt={re:new RegExp(re),order:order,out:v,lit:k.replace(/\{\d+\}/g,'').length},pre=k.split('{')[0];
+  if(k.indexOf('<')>=0)RPAT.push(pt);else if(pre.length>=2){var b=pre.slice(0,2);(BK.get(b)||BK.set(b,[]).get(b)).push(pt);}else WILD.push(pt);
+});
+function bylit(a,b){return b.lit-a.lit;}
+BK.forEach(function(a){a.sort(bylit);});WILD.sort(bylit);RPAT.sort(bylit);
+function fill(p,m,depth){
+  return p.out.replace(/\{(\d+)\}/g,function(_,i){var j=p.order.indexOf(+i);var v=j<0?'':m[j+1];
+    if(depth<5&&/[A-Za-zÀ-ɏ]/.test(v)){var t=norm(v),r=lookup(t,depth+1);if(r!=null)return v.replace(t,r);}return v;}).trim();
+}
+function lookup(s,depth){
+  depth=depth||0;
+  if(memo.has(s))return memo.get(s);
+  var r=EX.has(s)?EX.get(s):null;
+  if(r==null&&s.indexOf('<')<0){
+    var c=(BK.get(s.slice(0,2))||[]).concat(WILD);
+    for(var i=0;i<c.length;i++){var m=c[i].re.exec(s);if(m){r=fill(c[i],m,depth);break;}}
+    if(r==null&&depth<5)r=pieces(s,depth);
+  }else if(r==null){
+    for(var i=0;i<RPAT.length;i++){var m=RPAT[i].re.exec(s);if(m){r=fill(RPAT[i],m,depth);break;}}
+  }
+  if(memo.size>20000)memo.clear();
+  memo.set(s,r);return r;
+}
+// tekst sklejony z kilku kawałków: ikona/liczba z przodu, znaki na końcu, kilka zdań, części „ · ” / „; ”
+function pieces(s,depth){
+  var m=/^([^A-Za-z\u00C0-\u024F\u0400-\u04FF„"(<#]+)(.+)$/.exec(s),r;
+  if(m&&(r=lookup(m[2],depth+1))!=null)return m[1]+r;
+  m=/^(.+?)([\s.,:;!?…]+)$/.exec(s);
+  if(m&&/[A-Za-z]/.test(m[1])&&(r=lookup(m[1],depth+1))!=null)return r+m[2];
+  var marks=[[/([.!?:])(\s+)(?=[A-Z\u00C0-\u024F„"(⚠✅⛔❗ℹ])/g,'$1\u0001$2\u0001'],[/(\s+·\s+)/g,'\u0001$1\u0001'],[/(;\s+)/g,'\u0001$1\u0001']];
+  for(var i=0;i<marks.length;i++){
+    var parts=s.replace(marks[i][0],marks[i][1]).split('\u0001');if(parts.length<3)continue;
+    var hit=false,out='';
+    for(var j=0;j<parts.length;j++){
+      if(j%2){out+=parts[j];continue;}
+      var t=parts[j]?lookup(parts[j],depth+1):null;if(t!=null)hit=true;out+=t!=null?t:parts[j];
+    }
+    if(hit)return out;
+  }
+  return null;
+}
+function tr(s){if(typeof s!=='string'||!/[A-Za-zÀ-ɏ]/.test(s))return s;
+  return s.split('\n').map(function(line){var t=norm(line);if(!t)return line;var r=lookup(t);if(r==null)return line;
+    return line.match(/^\s*/)[0]+r+line.match(/\s*$/)[0];}).join('\n');}
+window.T=tr;
+function text(n){
+  var d=n.data;if(done.get(n)===d||!/[A-Za-zÀ-ɏ]/.test(d))return;
+  var r=tr(d);if(r!==d)n.data=r;done.set(n,n.data);
+}
+function attrs(el){
+  for(var i=0;i<ATTRS.length;i++){var a=el.getAttribute(ATTRS[i]);if(a){var r=tr(a);if(r!==a)el.setAttribute(ATTRS[i],r);}}
+  if(el.tagName==='INPUT'&&(el.type==='button'||el.type==='submit')&&el.value){var v=tr(el.value);if(v!==el.value)el.value=v;}
+  if(el.tagName==='OPTGROUP'&&el.label){var g=tr(el.label);if(g!==el.label)el.label=g;}
+}
+function richKey(el){
+  var out='';
+  for(var c=el.firstChild;c;c=c.nextSibling){
+    if(c.nodeType===3)out+=c.data;
+    else if(c.nodeType===1){
+      if(!INLINE[c.tagName]||c.id)return null;
+      var tg=c.tagName.toLowerCase();
+      if(tg==='br'){out+='<br>';continue;}
+      var k=richKey(c);if(k===null)return null;out+='<'+tg+'>'+k+'</'+tg+'>';
+    }
+  }
+  return out;
+}
+function rich(el,r){
+  var orig={},used={};
+  el.querySelectorAll('*').forEach(function(e){(orig[e.tagName]=orig[e.tagName]||[]).push(e);});
+  var frag=document.createDocumentFragment(),stack=[frag],parts=r.split(/(<\/?[a-z]+>)/);
+  for(var i=0;i<parts.length;i++){
+    var p=parts[i];if(!p)continue;
+    var m=/^<(\/?)([a-z]+)>$/.exec(p);
+    if(!m){stack[stack.length-1].appendChild(document.createTextNode(p));continue;}
+    var T=m[2].toUpperCase();
+    if(m[1]){if(stack.length>1)stack.pop();continue;}
+    var e=document.createElement(T),src=(orig[T]||[])[used[T]=(used[T]||0)];used[T]++;
+    if(src)for(var a=0;a<src.attributes.length;a++)e.setAttribute(src.attributes[a].name,src.attributes[a].value);
+    stack[stack.length-1].appendChild(e);if(T!=='BR')stack.push(e);
+  }
+  while(el.firstChild)el.removeChild(el.firstChild);
+  el.appendChild(frag);
+  el.querySelectorAll('*').forEach(attrs);
+  var w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);for(var n;(n=w.nextNode());)done.set(n,n.data);
+}
+function walk(n){
+  if(n.nodeType===3){var p=n.parentNode;if(p&&(p.nodeName==='SCRIPT'||p.nodeName==='STYLE'||p.nodeName==='TEXTAREA'))return;text(n);return;}
+  if(n.nodeType!==1)return;
+  var tg=n.tagName;
+  if(tg==='SCRIPT'||tg==='STYLE'||tg==='TEXTAREA'||n.hasAttribute('data-noi18n'))return;
+  attrs(n);
+  if(n.firstElementChild){
+    var k=richKey(n);
+    if(k!==null){var t=norm(k);if(t&&done.get(n)!==t){var r=lookup(t);if(r!=null){rich(n,r);done.set(n,norm(richKey(n)||''));return;}}}
+  }
+  for(var c=n.firstChild;c;c=c.nextSibling)walk(c);
+}
+function isRich(el){return el&&el.nodeType===1&&el.firstElementChild&&richKey(el)!==null;}
+var obs=new MutationObserver(function(recs){
+  var seen=new Set();
+  function go(n){if(n&&n.isConnected&&!seen.has(n)){seen.add(n);var e=n.nodeType===1?n:n.parentElement;
+    if(e&&e.closest('[data-noi18n]'))return;walk(n);}}
+  for(var i=0;i<recs.length;i++){
+    var r=recs[i],t=r.target;
+    if(r.type==='attributes'){if(t.isConnected&&!t.closest('[data-noi18n]'))attrs(t);continue;}
+    if(r.type==='characterData'){go(isRich(t.parentNode)?t.parentNode:t);continue;}
+    if(isRich(t)){go(t);continue;}
+    for(var j=0;j<r.addedNodes.length;j++)go(r.addedNodes[j]);
+  }
+  obs.takeRecords();
+});
+obs.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:ATTRS.concat(['value'])});
+if(document.body)walk(document.body);
+document.addEventListener('DOMContentLoaded',function(){walk(document.body);document.title=tr(document.title);obs.takeRecords();});
+var A=window.alert,C=window.confirm,P=window.prompt;
+window.alert=function(m){return A.call(window,tr(m));};
+window.confirm=function(m){return C.call(window,tr(m));};
+window.prompt=function(m,d){return P.call(window,tr(m),d);};
+})();"""
+
+
+def i18n_script(lang):
+    """/i18n.js: słownik języka + silnik (dla „pl” sam silnik w trybie przelotowym). Wynik trzymany w pamięci."""
+    if lang not in LANGS:
+        lang = "pl"
+    js = _I18N_CACHE.get(lang)
+    if js is None:
+        d = _TRANSLATIONS.get(lang, {}) if lang != "pl" else {}
+        js = (f"window.I18N_LANG={json.dumps(lang)};window.I18N_LANGS={json.dumps(LANGS, ensure_ascii=False)};"
+              f"window.I18N_DICT={json.dumps(d, ensure_ascii=False)};\n{I18N_JS}\n").encode("utf-8")
+        _I18N_CACHE[lang] = js
+    return js
+
+
 ASSETS = {"/logo.png": LOGO_PNG, "/favicon.png": ICON_PNG, "/favicon.ico": ICON_PNG, "/icon-180.png": ICON_BIG_PNG}
 
 
-PAGE = r"""<!doctype html><html lang="pl"><head><meta charset="utf-8">
+PAGE = r"""<!doctype html><html lang="{{LANG}}"><head><meta charset="utf-8">
+<script src="/i18n.js?lang={{LANG}}&amp;v={{VERSION}}"></script>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0c111a">
 <title>Spreest - Panel ACB</title>
@@ -6889,6 +7109,7 @@ body.locked header,body.locked .shell{display:none}
 .authbox .btn{width:100%;margin-top:6px}
 /* użytkownik panelu w nagłówku */
 .who{display:flex;align-items:center;gap:8px;flex:none}
+.langfld{margin-bottom:14px}.langfld select{width:100%}.who select.langsel{width:auto;padding:5px 4px}
 .who .wn{line-height:1.2;text-align:right;font-size:13px}.who .wn span{display:block;font-size:11px;color:var(--mut)}
 #ctrlSwitch{padding:5px 8px;max-width:220px}
 /* na żywo i obecni */
@@ -6999,7 +7220,7 @@ tr.past td{opacity:.55}
 <div id="authView" class="authview">
   <div class="authbox">
     <div class="brand"><img class="logo" src="/logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v{{VERSION}}</span></div></div>
-    <label class="fld" style="margin-bottom:14px"><span class="lbl">Język</span><select id="langSelect" onchange="setLanguage(this.value)" style="width:100%"><option value="pl">Polski</option><option value="en">English</option><option value="ro">Română</option><option value="bg">Български</option><option value="hu">Magyar</option></select></label>
+    <label class="fld langfld"><span class="lbl" data-noi18n>🌐 Język · Language</span><select class="langsel" data-noi18n onchange="setLanguage(this.value)"></select></label>
     <form id="loginForm" onsubmit="doLogin(event)" hidden>
       <h1>Zaloguj się</h1><p class="muted small" style="margin:0 0 14px">Konto panelu nadaje administrator panelu.</p>
       <label class="fld"><span class="lbl">Login</span><input type="text" id="lgLogin" autocomplete="username" required></label>
@@ -7048,6 +7269,7 @@ tr.past td{opacity:.55}
   <div class="who">
     <div class="wn"><b id="whoName"></b><span id="whoRole"></span></div>
     <button class="btn ghost sm" id="whoPwd" onclick="changeOwnPwd()" title="Zmień swoje hasło do panelu">🔑</button>
+    <select class="langsel sm" data-noi18n onchange="setLanguage(this.value)" title="🌐 Język · Language"></select>
     <button class="btn ghost sm" id="whoOut" onclick="logout()">Wyloguj</button>
   </div>
 </header>
@@ -7874,11 +8096,11 @@ const $=s=>document.querySelector(s);
 let autoTimer=null,lastStatus={},connected=false,me=null,appStarted=false,connList=[];
 const LEVEL={viewer:1,operator:2,admin:3};
 let MODE='online';
-let currentLang='pl',translations={};
-async function loadTranslations(){try{const r=await fetch('/api/i18n?lang='+currentLang);const d=await r.json();translations=d.translations||{};}catch(e){console.error('Failed to load translations:',e);}}
-async function setLanguage(lang){currentLang=lang;localStorage.setItem('acb-panel-lang',lang);await loadTranslations();location.reload();}
-function t(key,fallback){return translations[key]||fallback||key;}
-function initLanguage(){const saved=localStorage.getItem('acb-panel-lang')||'pl';if($('#langSelect'))$('#langSelect').value=saved;currentLang=saved;}
+// język interfejsu: ciasteczko czyta serwer (strona i wydruki ładują /i18n.js z tłumaczeniami), tłumaczy I18N_JS
+function setLanguage(l){document.cookie='acb_lang='+l+'; path=/; max-age=157680000; SameSite=Lax';location.reload();}
+function initLanguage(){const L=window.I18N_LANGS||{pl:'Polski'},cur=window.I18N_LANG||'pl';
+  document.querySelectorAll('select.langsel').forEach(s=>{const short=s.classList.contains('sm');
+    s.innerHTML=Object.entries(L).map(([k,v])=>`<option value="${k}">${short?'🌐 '+k.toUpperCase():v}</option>`).join('');s.value=cur;});}
 function can(r){return !!me&&LEVEL[me.role]>=LEVEL[r];}
 const isOffline=()=>MODE==='offline';
 // widoczność: data-need = wymaga połączonego kontrolera, data-role = minimalna rola konta panelu,
@@ -9333,7 +9555,7 @@ async function init(){
   try{$('#liveNotif').checked=localStorage.getItem('acbLiveNotif')==='1'&&window.Notification&&Notification.permission==='granted';}catch(e){}
 }
 initLanguage();
-(async()=>{await loadTranslations();init();})();
+init();
 </script></body></html>"""
 
 

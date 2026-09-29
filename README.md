@@ -56,6 +56,7 @@ Konfiguracja przez zmienne środowiskowe (opcjonalnie):
 | `ACS_AUTOCONNECT_DELAY` | po ilu sekundach od startu łączyć kontrolery z „Łącz sam” | `65` |
 | `ACS_UDP_PORT` | port kanału UDP kontrolerów (testy na atrapie) | `60000` |
 | `ACS_ONLINE_POLL` | co ile sekund sprawdzać stan online zapisanych kontrolerów | `30` |
+| `ACS_LANG` | język interfejsu, gdy przeglądarka nie ma wybranego: `pl`, `en`, `ro`, `bg`, `hu` | język przeglądarki |
 
 ```bash
 ACS_HOST=192.168.1.100 ACS_USER=abc ACS_PWD=654321 python3 acs_panel.py
@@ -196,6 +197,38 @@ Uwagi:
 - Powiadomienia przeglądarki w panelu działają tylko po HTTPS — przez tunel z certyfikatem działają.
 
 ## Funkcje
+
+### Nowe w 2.11.0
+
+- **Interfejs w pięciu językach**: polski, angielski (English), rumuński (Română), bułgarski (Български)
+  i węgierski (Magyar).
+  - Wybór 🌐 jest na ekranie logowania i w górnym pasku obok konta. Zapamiętuje go przeglądarka (ciasteczko
+    `acb_lang`), więc każdy użytkownik panelu może pracować w swoim języku.
+  - Gdy nikt nie wybrał języka, panel bierze `ACS_LANG`, a bez niego język przeglądarki. Przeglądarka, która
+    zna polski, dostaje polski; przeglądarka bez żadnego z tych języków również.
+- **Co jest tłumaczone:**
+  - wszystkie zakładki, opisy i podpowiedzi, okna potwierdzeń i komunikaty,
+  - odpowiedzi serwera (błędy kontrolera, zapisy, ostrzeżenia) i nazwy działań w dzienniku,
+  - powody odmów w logu przejść, nazwy świąt,
+  - wydruki (lista ewakuacyjna, ewidencja czasu pracy), nagłówki i uwagi w eksporcie czasu pracy (CSV).
+- **Co zostaje bez zmian:**
+  - dane: nazwy pracowników, działów i drzwi,
+  - okno konsoli panelu (kod pierwszego logowania) i `INSTRUKCJA.txt` w paczce — są tylko po polsku,
+  - dziennik komunikacji z kontrolerem,
+  - szczegóły wpisów w dzienniku działań (np. „karta 123 → 456”), gdy nie pasują do żadnego wzorca.
+- **Jak to działa:**
+  - Kod panelu pisze dalej po polsku. Tłumaczenia są w `translations.json` obok programu, kluczem jest tekst polski,
+    a `{0}`, `{1}`… oznaczają fragment zmienny.
+  - Strona i wydruki ładują w `<head>` skrypt `/i18n.js` ze słownikiem wybranego języka i silnikiem `I18N_JS`.
+  - Silnik tłumaczy tekst i atrybuty (`placeholder`, `title`) w chwili, gdy trafiają na stronę (MutationObserver),
+    a także okna `alert` / `confirm` / `prompt`. Akapit z pogrubieniami czy kodem tłumaczy w całości, bo szyk
+    zdania w innych językach bywa inny.
+  - Tekst sklejony z kilku kawałków (ikona + zdanie, kilka zdań, części rozdzielone „·”) tłumaczy kawałkami.
+  - Plik CSV tłumaczy serwer (`_tr()`).
+- **Nowe lub zmienione teksty:** `python3 tools/i18n_extract.py` wypisuje, ilu tłumaczeń brakuje w każdym języku,
+  a `--missing` wypisuje same teksty (JSON). Brakujący tekst pokazuje się po polsku — nic się nie psuje.
+- Bez pliku `translations.json` panel działa tylko po polsku i wypisuje ostrzeżenie przy starcie. Paczki dla
+  klientów zawierają ten plik (`app/translations.json`).
 
 ### Nowe w 2.10.0
 
@@ -590,7 +623,7 @@ rozpakowaniu (`ACB Panel` / `ACB Panel Offline` — mogą leżeć obok siebie) i
 Warianty opisuje `VARIANTS` w `packaging/build_release.py`, a szablony mają znaczniki `{{MODE_*}}`, `{{TOP}}`
 i `{{START}}` podstawiane przez `fill()`.
 
-Paczka = `acs_panel.py` + przenośny CPython z [python-build-standalone](https://github.com/astral-sh/python-build-standalone)
+Paczka = `acs_panel.py` + `translations.json` (języki interfejsu) + przenośny CPython z [python-build-standalone](https://github.com/astral-sh/python-build-standalone)
 (sumy SHA256 sprawdzane przy pobieraniu, zbędne moduły jak tkinter/pip wycięte) + plik startowy + `INSTRUKCJA.txt`.
 Nic nie jest kompilowane, więc wszystkie trzy paczki buduje się na dowolnym systemie. Szablony startów i instrukcji:
 `packaging/templates/`. Nowa wersja: podbij `APP_VERSION` w `acs_panel.py`; nowszy Python: `PBS_RELEASE` / `PBS_PYTHON`
@@ -602,7 +635,8 @@ podpisu kodu (Windows) i konta Apple Developer z notaryzacją (macOS).
 
 ## Struktura kodu (`acs_panel.py`)
 
-Aplikacja jest w jednym pliku dla łatwości uruchamiania i przenoszenia.
+Aplikacja jest w jednym pliku dla łatwości uruchamiania i przenoszenia (plus `translations.json` z językami
+interfejsu — bez niego panel działa po polsku).
 
 | Sekcja | Odpowiada za |
 |---|---|
@@ -622,6 +656,7 @@ Aplikacja jest w jednym pliku dla łatwości uruchamiania i przenoszenia.
 | `ROLES`, `login()`, `session_get()`, `panel_user_save()`, `audit()` | konta panelu, sesje, dziennik działań |
 | `ROUTES_GET` / `ROUTES_POST` | mapa API: ścieżka → (funkcja, minimalna rola); `AUDIT_POST` — opis do dziennika |
 | `PAGE` | interfejs WWW (HTML + CSS + JS, inline) |
+| `LANGS`, `I18N_JS`, `i18n_script()`, `_tr()` | języki interfejsu: silnik tłumaczeń w przeglądarce, `/i18n.js`, tłumaczenie CSV |
 | `Handler`, `main()` | serwer HTTP |
 
 Szczegóły rozpracowanego protokołu urządzenia: [docs/PROTOCOL.md](docs/PROTOCOL.md).
