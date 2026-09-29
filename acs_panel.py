@@ -74,7 +74,21 @@ from urllib.parse import urlparse, parse_qs, urlencode
 import http.client
 
 
-APP_VERSION = "2.10.0"
+APP_VERSION = "2.11.0"
+
+# Tłumaczenia interfejsu
+_TRANSLATIONS = {}
+def _load_translations():
+    global _TRANSLATIONS
+    try:
+        trans_file = os.path.join(os.path.dirname(__file__), "translations.json")
+        with open(trans_file, 'r', encoding='utf-8') as f:
+            _TRANSLATIONS = json.load(f)
+    except Exception as e:
+        print(f"Ostrzeżenie: nie można załadować translations.json: {e}", file=sys.stderr)
+        _TRANSLATIONS = {"pl": {}, "en": {}, "ro": {}, "bg": {}, "hu": {}}
+
+_load_translations()
 
 # Tryb pracy panelu (ACS_MODE):
 #   online  - panel jest stale połączony z kontrolerem i pracuje w tle: przełącza PIN-y kart przy kilku
@@ -5962,6 +5976,7 @@ def active_state(q):
 
 # ścieżka -> (funkcja, minimalna rola)
 ROUTES_GET = {
+    "/api/i18n": (lambda q: {"translations": _TRANSLATIONS.get(_b(q, "lang", "pl"), _TRANSLATIONS.get("pl", {}))}, ""),
     "/api/subnet": (lambda q: {"subnet": local_subnet()}, "admin"),
     "/api/active": (active_state, "viewer"),
     "/api/saved": (lambda q: saved_list(), "viewer"),
@@ -6984,6 +6999,7 @@ tr.past td{opacity:.55}
 <div id="authView" class="authview">
   <div class="authbox">
     <div class="brand"><img class="logo" src="/logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v{{VERSION}}</span></div></div>
+    <label class="fld" style="margin-bottom:14px"><span class="lbl">Język</span><select id="langSelect" onchange="setLanguage(this.value)" style="width:100%"><option value="pl">Polski</option><option value="en">English</option><option value="ro">Română</option><option value="bg">Български</option><option value="hu">Magyar</option></select></label>
     <form id="loginForm" onsubmit="doLogin(event)" hidden>
       <h1>Zaloguj się</h1><p class="muted small" style="margin:0 0 14px">Konto panelu nadaje administrator panelu.</p>
       <label class="fld"><span class="lbl">Login</span><input type="text" id="lgLogin" autocomplete="username" required></label>
@@ -7858,6 +7874,11 @@ const $=s=>document.querySelector(s);
 let autoTimer=null,lastStatus={},connected=false,me=null,appStarted=false,connList=[];
 const LEVEL={viewer:1,operator:2,admin:3};
 let MODE='online';
+let currentLang='pl',translations={};
+async function loadTranslations(){try{const r=await fetch('/api/i18n?lang='+currentLang);const d=await r.json();translations=d.translations||{};}catch(e){console.error('Failed to load translations:',e);}}
+async function setLanguage(lang){currentLang=lang;localStorage.setItem('acb-panel-lang',lang);await loadTranslations();location.reload();}
+function t(key,fallback){return translations[key]||fallback||key;}
+function initLanguage(){const saved=localStorage.getItem('acb-panel-lang')||'pl';if($('#langSelect'))$('#langSelect').value=saved;currentLang=saved;}
 function can(r){return !!me&&LEVEL[me.role]>=LEVEL[r];}
 const isOffline=()=>MODE==='offline';
 // widoczność: data-need = wymaga połączonego kontrolera, data-role = minimalna rola konta panelu,
@@ -9311,7 +9332,8 @@ async function init(){
   const y=new Date().getFullYear();$('#ehPlYear').innerHTML=[y,y+1].map(v=>`<option>${v}</option>`).join('');
   try{$('#liveNotif').checked=localStorage.getItem('acbLiveNotif')==='1'&&window.Notification&&Notification.permission==='granted';}catch(e){}
 }
-init();
+initLanguage();
+(async()=>{await loadTranslations();init();})();
 </script></body></html>"""
 
 
