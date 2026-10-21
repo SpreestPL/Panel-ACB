@@ -8,6 +8,8 @@ Program działa jako lokalny serwer-pośrednik: udostępnia czysty interfejs WWW
 i tłumaczy kliknięcia na natywne zapytania kontrolera (`ACT_ID_*`). Dzięki temu
 omija ograniczenia oryginalnego interfejsu (czysty HTTP w LAN, brak CORS).
 
+**Demo interfejsu w przeglądarce:** https://spreestpl.github.io/Panel-ACB/ (fikcyjne dane, akcje wyłączone).
+
 ## Wymagania
 
 - Python 3.8+ (panel nie wymaga zewnętrznych bibliotek)
@@ -735,6 +737,27 @@ Testy 2.0.0 przechodziły na atrapie (HTTP + UDP WG: logowanie, Users po 20 ze s
 usuwanie, Configure, zegar, Swipe; uprawnienia `0x50`/`0x5A`/`0x5C`, zdarzenia, zadania). Testowej kopii panelu
 zawsze podawaj osobne `ACS_DATA`, **`ACS_SAVED`** (bez tego przy pierwszym starcie skopiuje się stara lista
 `controllers.json` z katalogu programu — z prawdziwymi kontrolerami), `ACS_DEVICE_LOG`, `ACS_PORT` i `ACS_UDP_PORT`.
+
+## Demo interfejsu (GitHub Pages)
+
+Katalog `demo/` to statyczna kopia interfejsu na fikcyjnych danych - do pokazania, jak panel wygląda,
+bez instalowania programu i bez kontrolera. Strona nie ma serwera: `demo.js` podmienia w przeglądarce
+zapytania `/api/...` i odpowiada danymi z `fixtures.js`. Odczyty działają (log i czas pracy filtrują się
+po dziale, osobie i datach, na pulpicie co kilkanaście sekund pojawia się nowe odbicie karty), a każda akcja
+kończy się komunikatem, że to wersja demonstracyjna. Daty przesuwają się o pełne tygodnie, żeby demo nie
+„starzało się”.
+
+Po zmianach w interfejsie przebuduj demo i zrób commit katalogu `demo/`. Workflow
+`.github/workflows/demo-pages.yml` opublikuje je sam:
+
+```bash
+python3 tools/demo_capture.py
+```
+
+Skrypt uruchamia `acs_panel.py` w tymczasowym katalogu danych z udawanym kontrolerem ACB-002 (bez sieci),
+wypełnia bazę zmyślonymi pracownikami i przejściami i zapisuje odpowiedzi wszystkich tras GET. Żadne dane
+z działającego panelu nie trafiają do demo. Jednorazowo w ustawieniach repozytorium:
+**Settings → Pages → Source: GitHub Actions**.
 
 ## Licencja
 
