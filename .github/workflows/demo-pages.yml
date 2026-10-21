@@ -1,5 +1,6 @@
 # Publikuje katalog demo/ (demo interfejsu na fikcyjnych danych) na GitHub Pages.
 # Demo buduje się lokalnie: python3 tools/demo_capture.py - potem commit katalogu demo/.
+# Jednorazowo: Settings → Pages → Source: GitHub Actions (bez tego krok configure-pages kończy się 404).
 name: Demo na GitHub Pages
 on:
   push:
