@@ -278,7 +278,7 @@ tr.past td{opacity:.55}
 </style></head><body class="locked">
 <div id="authView" class="authview">
   <div class="authbox">
-    <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.11.0</span></div></div>
+    <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.12.0</span></div></div>
     <label class="fld langfld"><span class="lbl" data-noi18n>🌐 Język · Language</span><select class="langsel" data-noi18n onchange="setLanguage(this.value)"></select></label>
     <form id="loginForm" onsubmit="doLogin(event)" hidden>
       <h1>Zaloguj się</h1><p class="muted small" style="margin:0 0 14px">Konto panelu nadaje administrator panelu.</p>
@@ -308,7 +308,7 @@ tr.past td{opacity:.55}
   </div>
 </div>
 <header>
-  <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.11.0<span class="pill unv" id="modeBadge" hidden title="Panel uruchamiany doraźnie - funkcje wymagające stałego połączenia są wyłączone" style="margin-left:6px">tryb offline</span></span></div></div>
+  <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.12.0<span class="pill unv" id="modeBadge" hidden title="Panel uruchamiany doraźnie - funkcje wymagające stałego połączenia są wyłączone" style="margin-left:6px">tryb offline</span></span></div></div>
   <div class="conn" id="conn">
     <span class="dot" id="dot"></span>
     <div class="cinfo">
@@ -675,14 +675,21 @@ tr.past td{opacity:.55}
         </ul></div></details>
     </div>
     <div class="card" data-role="admin">
-      <details id="wsBox"><summary style="cursor:pointer"><b>Normy i początek zmiany działów</b> <span class="muted small">- do salda, nadgodzin i spóźnień</span></summary>
+      <details id="wsBox"><summary style="cursor:pointer"><b>Normy, przerwy i początek zmiany działów</b> <span class="muted small">- do salda, nadgodzin, spóźnień i przerw</span></summary>
         <div class="form" style="margin-top:14px">
           <label class="fld"><span class="lbl">Norma dzienna (h)</span><input type="number" id="wsNorm" min="0" max="24" step="0.25"></label>
           <label class="fld"><span class="lbl">Tolerancja spóźnienia (min)</span><input type="number" id="wsTol" min="0" max="240"></label>
           <label class="fld"><span class="lbl">&nbsp;</span><span class="small"><input type="checkbox" id="wsPl"> święta ustawowe (PL) to dni wolne</span></label>
         </div>
-        <div class="tw"><table><thead><tr><th>Dział</th><th>Norma dzienna (h)</th><th>Początek zmiany</th></tr></thead><tbody id="wsDepts"></tbody></table></div>
-        <p class="hint">Puste pole normy = norma domyślna. Pusty początek zmiany = bez liczenia spóźnień w tym dziale.</p>
+        <div class="form" style="margin-top:10px">
+          <label class="fld"><span class="lbl">Najdłuższa przerwa (min)</span><input type="number" id="wsBreak" min="0" max="240"></label>
+          <label class="fld"><span class="lbl">&nbsp;</span><span class="small"><input type="checkbox" id="wsBreakPaid"> przerwa wliczana do czasu pracy</span></label>
+          <label class="fld"><span class="lbl">Odbicia naprzemienne: nowa doba od</span><input type="time" id="wsReset"></label>
+        </div>
+        <p class="hint"><b>Przerwa</b> - wyjście i powrót tego samego dnia w ciągu podanej liczby minut (np. odbicie 11:30 i 12:00 na lunch) panel pokazuje jako przerwę w trakcie pracy, a nie dwie osobne zmiany. Dłuższe wyjście to „wyjście w trakcie dnia” i nie jest liczone. 0 = bez przerw.
+          Przy drzwiach z <b>odbiciami naprzemiennymi</b> pierwsze odbicie po godzinie „nowa doba od” zawsze zaczyna pracę - ustaw ją przed najwcześniejszą zmianą i po najpóźniejszym wyjściu.</p>
+        <div class="tw"><table><thead><tr><th>Dział</th><th>Norma dzienna (h)</th><th>Początek zmiany</th><th>Przerwa (min)</th></tr></thead><tbody id="wsDepts"></tbody></table></div>
+        <p class="hint">Puste pole normy lub przerwy = wartość domyślna. Pusty początek zmiany = bez liczenia spóźnień w tym dziale.</p>
         <button class="btn" onclick="saveWorkSettings(this)">Zapisz ustawienia</button>
       </details>
     </div>
@@ -1496,7 +1503,7 @@ function renderDoorButtons(info){
 
 // --- na żywo (zdarzenia z kontrolera co sekundę) i osoby w środku ---
 let liveSeq=null,liveBuf=[],liveBusy=false;
-const LIVE_ICON={in:'➡️🚪',out:'🚪➡️',denied:'⛔',alarm:'🚨',device:'⚙️',warn:'⏰🚪',info:'🚪✅'};
+const LIVE_ICON={in:'➡️🚪',out:'🚪➡️',skip:'🔁',denied:'⛔',alarm:'🚨',device:'⚙️',warn:'⏰🚪',info:'🚪✅'};
 async function livePoll(){if(liveBusy||isOffline())return;liveBusy=true;
   try{const d=await api('/api/live?after='+(liveSeq||0));
     const first=liveSeq===null;liveSeq=d.seq;
@@ -1583,9 +1590,9 @@ function renderDoorParams(s){
     <td><input type="text" id="doorName${d.n}" maxlength="32" style="width:100%;min-width:160px" value="${esc(d.name)}" data-orig="${esc(d.name)}" onkeydown="if(event.key==='Enter')saveDoor(${d.n})" ${adm?'':'disabled'}></td>
     <td><input type="number" id="doorDelay${d.n}" min="0" max="255" style="width:90px" value="${esc(delay)}" data-orig="${esc(delay)}" onkeydown="if(event.key==='Enter')saveDoor(${d.n})" ${adm?'':'disabled'}></td>
     <td class="muted small" style="white-space:nowrap">${inout?'wejście / wyjście':'wejście'}</td>
-    <td>${inout?`<label class="small" style="white-space:nowrap"><input type="checkbox" id="track${d.n}" disabled onchange="saveTracking(${d.n},this)"> licz czas pobytu</label>`
-      :`<select id="track${d.n}" disabled onchange="saveTracking(${d.n},this)" title="Każde odbicie karty na tych drzwiach panel liczy jako wejście albo wyjście">
-        <option value="">nie licz</option><option value="in">➡️🚪 odbicie = wejście</option><option value="out">🚪➡️ odbicie = wyjście</option></select>`}</td>
+    <td><select id="track${d.n}" disabled onchange="saveTracking(${d.n},this)" title="${inout?'Czytnik wejścia i wyjścia: kierunek podaje czytnik. Odbicia naprzemiennie: wystarczy jeden czytnik - pierwsze odbicie dnia to początek pracy, drugie koniec.':'Każde odbicie karty na tych drzwiach panel liczy jako wejście albo wyjście, albo naprzemiennie: początek / koniec pracy'}">
+        <option value="">nie licz</option>${inout?'<option value="both">➡️🚪🚪➡️ czytnik wejścia i wyjścia</option>'
+        :'<option value="in">➡️🚪 odbicie = wejście</option><option value="out">🚪➡️ odbicie = wyjście</option>'}<option value="toggle">🔁 odbicia naprzemiennie (początek / koniec pracy)</option></select></td>
     <td class="act">${adm?`<button class="btn sm" id="doorSave${d.n}" onclick="saveDoor(${d.n})">Zapisz</button>`:''}</td></tr>`;}).join('');
   loadTracking();
   if(!doData||$('#door').classList.contains('active'))loadDoorOpen();
@@ -1765,18 +1772,20 @@ async function loadTracking(){
 function renderTracking(){const t=tracking;if(!t)return;
   const roles=t.mode==='roles';
   t.doors.forEach(d=>{const c=$('#track'+d.n);if(!c)return;
-    if(c.tagName==='SELECT')c.value=d.role||'';else c.checked=d.enabled;c.disabled=!t.supported||!can('admin');});
+    c.value=roles?(d.role||''):(d.enabled?(d.role||'both'):'');c.disabled=!t.supported||!can('admin');});
   const on=t.doors.filter(d=>d.enabled),ready=t.supported&&t.ready!==false&&on.length>0;
   const list=r=>on.filter(d=>d.role===r).map(d=>doorLabel(d)).join(', ')||'—';
+  const pairs=on.some(d=>d.role==='in'||d.role==='out'),tog=on.some(d=>d.role==='toggle');
+  const togTxt=tog?' Drzwi z odbiciami naprzemiennymi ('+list('toggle')+'): pierwsze odbicie dnia to początek pracy, następne koniec, kolejne znów początek. Drugie odbicie w ciągu 2 minut panel pomija (podwójne przyłożenie), a od godziny '+(t.toggle_reset||'04:00')+' pierwsze odbicie zawsze zaczyna pracę - zapomniane wyjście nie odwraca kolejnych dni (godzinę zmienisz w ustawieniach czasu pracy).':'';
   $('#trackNote').className='small '+(ready?'muted':'warn-t');
   $('#trackNote').textContent=!t.supported?'Analiza czasu pracy niedostępna: '+t.reason
-    :roles?(ready?'Czas pracy liczony z par drzwi - wejście: '+list('in')+'; wyjście: '+list('out')+'. Raport jest w zakładce „Czas pracy”.'
-        :'Przy drzwiach jest tylko czytnik wejścia, więc wejście i wyjście to różne drzwi: wskaż, które drzwi są wejściem, a które wyjściem (co najmniej jedne każdego rodzaju).')
-      +' Godzin wejścia nie ustawiaj na drzwiach wyjścia - zablokowałyby wyjście.'
-    :on.length?'Czas pracy liczony na drzwiach: '+on.map(d=>doorLabel(d)).join(', ')+'. Raport jest w zakładce „Czas pracy”.'
-    :'Zaznacz drzwi, na których pracownicy odbijają kartę przy wejściu i wyjściu - raport pojawi się w zakładce „Czas pracy”.';
+    :roles?(ready?(pairs?'Czas pracy liczony z par drzwi - wejście: '+list('in')+'; wyjście: '+list('out')+'.':'Czas pracy liczony na drzwiach: '+on.map(d=>doorLabel(d)).join(', ')+'.')+togTxt+' Raport jest w zakładce „Czas pracy”.'
+        :'Przy drzwiach jest tylko czytnik wejścia: wskaż, które drzwi są wejściem, a które wyjściem (co najmniej jedne każdego rodzaju), albo ustaw odbicia naprzemiennie - wtedy wystarczą jedne drzwi.')
+      +(pairs?' Godzin wejścia nie ustawiaj na drzwiach wyjścia - zablokowałyby wyjście.':'')
+    :on.length?'Czas pracy liczony na drzwiach: '+on.map(d=>doorLabel(d)).join(', ')+'.'+togTxt+' Raport jest w zakładce „Czas pracy”.'
+    :'Wybierz drzwi, na których pracownicy odbijają kartę przy wejściu i wyjściu - raport pojawi się w zakładce „Czas pracy”. Gdy pracownicy odbijają się tylko na jednym czytniku, wybierz „odbicia naprzemiennie”.';
   const sel=$('#wtPlace'),cur=sel.value;
-  sel.innerHTML=roles?(ready?'<option value="all">Wejście '+esc(list('in'))+' · wyjście '+esc(list('out'))+'</option>':'')
+  sel.innerHTML=roles&&pairs?(ready?'<option value="all">Wejście '+esc(list('in'))+' · wyjście '+esc(list('out'))+(tog?' · naprzemiennie '+esc(list('toggle')):'')+'</option>':'')
     :(on.length>1?'<option value="all">Wszystkie zaznaczone drzwi razem</option>':'')+
     on.map(d=>`<option value="${d.n}">Drzwi ${esc(doorLabel(d))}</option>`).join('');
   if([...sel.options].some(o=>o.value===cur))sel.value=cur;
@@ -1785,11 +1794,10 @@ function renderTracking(){const t=tracking;if(!t)return;
   else if(!ready)$('#wtInfo').innerHTML=(roles?esc(t.reason):'Żadne drzwi nie liczą czasu pracy.')+' <a href="#" onclick="goTab(\'door\');return false">Ustaw to w zakładce „Drzwi”</a>.';
   else if(!$('#wtBody').innerHTML&&!wtBusy)$('#wtInfo').textContent='Wybierz okres i filtry - raport przeliczy się sam.';
 }
-async function saveTracking(n,c){c.disabled=true;const sel=c.tagName==='SELECT';
-  try{tracking=await api('/api/tracking',form(sel?{door:n,role:c.value}:{door:n,enabled:c.checked?'1':'0'}));
-    toast('Drzwi #'+n+': '+(sel?{'in':'drzwi wejścia','out':'drzwi wyjścia','':'nie liczą czasu pracy'}[c.value]
-      :'analiza czasu pracy '+(c.checked?'włączona':'wyłączona')),'ok');}
-  catch(e){if(!sel)c.checked=!c.checked;toast('Błąd: '+e.message,'err');}
+async function saveTracking(n,c){c.disabled=true;
+  try{tracking=await api('/api/tracking',form({door:n,role:c.value}));
+    toast('Drzwi #'+n+': '+{'in':'drzwi wejścia','out':'drzwi wyjścia','both':'czytnik wejścia i wyjścia','toggle':'odbicia naprzemiennie (początek / koniec pracy)','':'nie liczą czasu pracy'}[c.value],'ok');}
+  catch(e){toast('Błąd: '+e.message,'err');}
   finally{renderTracking();}}
 function fillForms(){const s=lastStatus;
   renderDoorParams(s);
@@ -2216,7 +2224,9 @@ function clearFilters(k){$('#'+k+'Dept').value='';renderPersonFilter(k);['Card',
 function dirCell(r){
   if(/Remote Open/i.test(r.status))return '<span class="e">🔓</span> otwarcie z panelu';
   if(r.passed)return '<span class="e" title="kontroler odrzucił kartę w godzinach jej działu (brak PIN-u), drzwi otworzył panel">🔓➡️🚪</span> wejście (otworzył panel)';
-  const d={in:'<span class="e">➡️🚪</span> wejście',out:'<span class="e">🚪➡️</span> wyjście'}[r.reader];
+  const d=r.reader==='toggle'?({in:'<span class="e">➡️🚪</span> początek pracy',out:'<span class="e">🚪➡️</span> koniec pracy',
+      skip:'<span class="e" title="drugie odbicie w ciągu 2 minut - panel liczy je jako podwójne przyłożenie">🔁</span> powtórne odbicie (pominięte)'}[r.toggle]||'<span class="e" title="drzwi z odbiciami naprzemiennymi">🔁</span> odbicie')
+    :{in:'<span class="e">➡️🚪</span> wejście',out:'<span class="e">🚪➡️</span> wyjście'}[r.reader];
   if(!d)return '<span class="e" title="zdarzenie urządzenia">⚙️</span>';
   return (r.granted?'':'<span class="e" title="odmowa dostępu">⛔</span> ')+d;
 }
@@ -2289,7 +2299,7 @@ function renderWorktime(){const d=wtData;
       <td>${r.dept?esc(r.dept):'<span class="muted">—</span>'}</td><td>${r.days_worked}</td>
       <td><b>${fmtDur(r.seconds)}</b><br><span class="muted small">${r.days_worked?'śr. '+fmtDur(r.seconds/r.days_worked):''}</span></td>
       <td>${r.balance===null?'<span class="muted">—</span>':fmtDur(r.norm_seconds)+'<br><span class="small '+(r.balance<0?'warn-t':'ok-t')+'">'+fmtBal(r.balance)+'</span>'}</td>
-      <td>${r.overtime?fmtDur(r.overtime):'<span class="muted">—</span>'}</td>
+      <td>${r.overtime?fmtDur(r.overtime):'<span class="muted">—</span>'}${r.break_seconds?'<br><span class="muted small" title="'+(r.break_paid?'Przerwy wliczone do czasu pracy':'Przerwy nie są wliczone do czasu pracy')+'">☕ '+fmtDur(r.break_seconds)+'</span>':''}</td>
       <td>${r.late_count?'<span class="warn-t">'+r.late_count+'×</span> <span class="muted small">('+r.late_minutes+' min)</span>':r.shift_start?'<span class="muted">0</span>':'<span class="muted" title="Dział nie ma ustawionego początku zmiany">—</span>'}</td>
       <td>${r.issues?'<span class="warn-t">❓ '+r.issues+'</span> ':''}${r.absent.length?'<span class="warn-t" title="Dni robocze bez odbić: '+esc(r.absent.join(', '))+'">🚫 '+r.absent.length+'</span> ':''}${r.corrections?'<span class="corr" title="Korekty ręczne">✍️ '+r.corrections+'</span>':''}${!r.issues&&!r.absent.length&&!r.corrections?'<span class="muted">—</span>':''}</td></tr>
       <tr class="wtd" id="wtDet${i}" hidden><td colspan="9"></td></tr>`).join('')+'</tbody></table>';
@@ -2301,7 +2311,10 @@ function toggleWt(i){const tr=$('#wtDet'+i),r=wtData.rows[i];tr.hidden=!tr.hidde
   const man=s=>(s.manual||[]).map(m=>` <span class="corr" title="korekta: ${esc(m.note)} (${esc(m.login)})">✍️</span>`+(op?`<button class="iconbtn del" style="padding:1px 6px" title="Usuń korektę ${esc(m.time.slice(11,16))}" onclick="event.stopPropagation();corrDelete(${m.id})">×</button>`:'')).join('');
   const st={ok:'',ongoing:' <span class="ok-t">🟢 w środku</span>',no_out:' <span class="warn-t">❓ brak odbicia przy wyjściu - nie liczone</span>'};
   const days=r.days.map(dy=>[dy.date,`<tr><td style="white-space:nowrap"><b>${esc(dy.date)}</b>${dy.free?'<br><span class="muted small">'+esc(dy.free==='weekend'?'weekend':dy.free)+'</span>':''}${dy.late?'<br><span class="warn-t small">spóźnienie '+dy.late+' min</span>':''}</td><td>`+
-      dy.sessions.map(s=>`<span class="e">➡️🚪</span> ${hm(s.in)} → ${s.state==='ok'?'<span class="e">🚪➡️</span> '+hm(s.out)+(s.out.slice(0,10)!==dy.date?' <span class="muted">('+esc(s.out.slice(0,10))+')</span>':''):s.state==='ongoing'?'…':'❓'}${s.seconds?' <span class="muted">('+fmtDur(s.seconds)+')</span>':''}${st[s.state]}${man(s)}${s.state==='no_out'?add(r.card,dy.date,'out','16:00','dopisz wyjście'):''}`).concat(
+      dy.sessions.map(s=>`<span class="e">➡️🚪</span> ${hm(s.in)} → ${s.state==='ok'?'<span class="e">🚪➡️</span> '+hm(s.out)+(s.out.slice(0,10)!==dy.date?' <span class="muted">('+esc(s.out.slice(0,10))+')</span>':''):s.state==='ongoing'?'…':'❓'}${s.seconds?' <span class="muted">('+fmtDur(s.seconds)+')</span>':''}${st[s.state]}${man(s)}${s.state==='no_out'?add(r.card,dy.date,'out','16:00','dopisz wyjście'):''}`+
+        (dy.breaks||[]).filter(b=>b.from===s.out).map(b=>b.kind==='break'
+          ?`<br><span class="muted">☕ przerwa ${hm(b.from)}–${hm(b.to)} (${fmtDur(b.seconds)})${r.break_paid?' - wliczona do czasu pracy':' - nie wliczona'}</span>`
+          :`<br><span class="warn-t">🚶 wyjście w trakcie dnia ${hm(b.from)}–${hm(b.to)} (${fmtDur(b.seconds)}) - dłuższe niż przerwa (${Math.round(r.break_max/60)} min), nie liczone</span>`).join('')).concat(
       dy.stray.map(t=>`❓ → <span class="e">🚪➡️</span> ${hm(t)} <span class="warn-t">brak odbicia przy wejściu - nie liczone</span>${add(r.card,dy.date,'in','08:00','dopisz wejście')}`)).join('<br>')+
       `</td><td style="white-space:nowrap"><b>${dy.seconds?fmtDur(dy.seconds):'—'}</b>${dy.overtime?'<br><span class="muted small">nadgodziny '+fmtDur(dy.overtime)+'</span>':''}</td></tr>`]);
   const absent=r.absent.map(dt=>[dt,`<tr><td><b>${esc(dt)}</b></td><td><span class="warn-t">🚫 dzień roboczy bez odbić</span>${add(r.card,dt,'in','08:00','dopisz wejście')}</td><td>—</td></tr>`]);
@@ -2326,14 +2339,18 @@ let wsData=null;
 async function loadWorkSettings(){if(!can('admin'))return;
   try{wsData=await api('/api/work/settings');const c=wsData.settings;
     $('#wsNorm').value=c.norm_min/60;$('#wsTol').value=c.late_tolerance;$('#wsPl').checked=!!c.holidays_pl;
+    $('#wsBreak').value=c.break_max;$('#wsBreakPaid').checked=!!c.break_paid;$('#wsReset').value=c.toggle_reset||'04:00';
     $('#wsDepts').innerHTML=wsData.departments.map(d=>{const v=c.depts[String(d.id)]||{};
       return `<tr data-dept="${d.id}"><td>🏷️ ${esc(d.name)}</td><td><input type="number" class="ws-norm" min="0" max="24" step="0.25" style="width:100px" value="${v.norm_min!==undefined?v.norm_min/60:''}" placeholder="${c.norm_min/60}"></td>
-        <td><input type="time" class="ws-start" value="${esc(v.start||'')}"></td></tr>`;}).join('')||'<tr><td colspan="3" class="muted">Brak działów.</td></tr>';}
+        <td><input type="time" class="ws-start" value="${esc(v.start||'')}"></td>
+        <td><input type="number" class="ws-break" min="0" max="240" style="width:90px" value="${v.break_max!==undefined?v.break_max:''}" placeholder="${c.break_max}"></td></tr>`;}).join('')||'<tr><td colspan="4" class="muted">Brak działów.</td></tr>';}
   catch(e){toast('Błąd: '+e.message,'err');}}
 async function saveWorkSettings(b){b.disabled=true;
-  const depts={};document.querySelectorAll('#wsDepts tr[data-dept]').forEach(tr=>{const n=tr.querySelector('.ws-norm').value,st=tr.querySelector('.ws-start').value;
-    const v={};if(n!=='')v.norm_min=Math.round(parseFloat(n)*60);if(st)v.start=st;if(Object.keys(v).length)depts[tr.dataset.dept]=v;});
-  try{await api('/api/work/settings',form({settings:JSON.stringify({norm_min:Math.round(parseFloat($('#wsNorm').value||'8')*60),late_tolerance:parseInt($('#wsTol').value||'0'),holidays_pl:$('#wsPl').checked,depts})}));
+  const depts={};document.querySelectorAll('#wsDepts tr[data-dept]').forEach(tr=>{const n=tr.querySelector('.ws-norm').value,st=tr.querySelector('.ws-start').value,br=tr.querySelector('.ws-break').value;
+    const v={};if(n!=='')v.norm_min=Math.round(parseFloat(n)*60);if(st)v.start=st;if(br!=='')v.break_max=parseInt(br);if(Object.keys(v).length)depts[tr.dataset.dept]=v;});
+  try{await api('/api/work/settings',form({settings:JSON.stringify({norm_min:Math.round(parseFloat($('#wsNorm').value||'8')*60),late_tolerance:parseInt($('#wsTol').value||'0'),holidays_pl:$('#wsPl').checked,
+    break_max:parseInt($('#wsBreak').value||'0'),break_paid:$('#wsBreakPaid').checked,toggle_reset:$('#wsReset').value||'04:00',depts})}));
+    if(tracking)tracking.toggle_reset=$('#wsReset').value||'04:00';
     toast('Zapisano ustawienia czasu pracy','ok');if(wtReady())loadWorktime();}
   catch(e){toast('Błąd: '+e.message,'err');}finally{b.disabled=false;}}
 async function exportWorktime(b){b.disabled=true;

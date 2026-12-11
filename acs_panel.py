@@ -76,7 +76,7 @@ from urllib.parse import urlparse, parse_qs, urlencode
 import http.client
 
 
-APP_VERSION = "2.11.0"
+APP_VERSION = "2.12.0"
 
 # Języki interfejsu. Tłumaczenia (translations.json obok programu) są kluczowane polskim tekstem;
 # {0}, {1}… w kluczu to fragment zmienny. Interfejs tłumaczy w przeglądarce (I18N_JS) teksty strony,
@@ -203,6 +203,8 @@ AUTOADD_TIMEOUT = 60     # po ilu sekundach tryb auto-dodawania wyłącza się s
 # verified = czy profil został potwierdzony na fizycznym sprzęcie
 # inout  = przy każdych drzwiach czytnik wejścia i wyjścia. Bez tego (ACB-004) czas pracy liczy się z PAR drzwi:
 #          administrator wskazuje w zakładce „Drzwi”, które drzwi są wejściem, a które wyjściem (door_tracking.role)
+# Na każdym modelu drzwi mogą też liczyć odbicia NAPRZEMIENNIE (role 'toggle', 2.12.0): pierwsze odbicie dnia to
+# początek pracy, następne koniec, kolejne znów początek - wystarczy jeden czytnik (np. sam czytnik wejścia ACB-001).
 MODELS = {
     1: {"name": "ACB-001", "doors": 1, "verified": True, "inout": True,
         "readers": "2 czytniki: wejście + wyjście"},
@@ -2424,7 +2426,8 @@ CREATE TABLE IF NOT EXISTS people(
 CREATE TABLE IF NOT EXISTS door_tracking(
   ctrl TEXT NOT NULL, door INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '', PRIMARY KEY(ctrl, door));
 -- role (2.8.0): '' = drzwi z czytnikiem wejścia i wyjścia; 'in' / 'out' = drzwi, których każde odbicie jest
--- wejściem / wyjściem (kontroler z jednym czytnikiem na drzwi, ACB-004)
+-- wejściem / wyjściem (kontroler z jednym czytnikiem na drzwi, ACB-004); 'toggle' (2.12.0) = odbicia naprzemiennie:
+-- początek pracy / koniec pracy, niezależnie od czytnika (każdy model)
 CREATE TABLE IF NOT EXISTS swipes(
   ctrl TEXT NOT NULL, record INTEGER NOT NULL, time TEXT NOT NULL,
   card TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', door INTEGER,
@@ -2483,6 +2486,8 @@ CREATE TABLE IF NOT EXISTS door_open_watch(
 """
 # dłuższy "pobyt" to prawie na pewno brak odbicia (zapomniane wyjście), nie praca
 MAX_SESSION = 16 * 3600
+# drzwi z odbiciami naprzemiennymi: drugie odbicie tej samej karty w tym czasie to podwójne przyłożenie, nie koniec pracy
+TOGGLE_DEBOUNCE = 120
 LOG_PAGE_SIZE = 50
 
 
@@ -2551,7 +2556,11 @@ def _db_migrate(con):
 
 # -- ustawienia panelu (JSON w tabeli settings) --
 SETTINGS_DEFAULTS = {
-    "work": {"norm_min": 480, "late_tolerance": 5, "holidays_pl": True, "depts": {}},
+    "work": {"norm_min": 480, "late_tolerance": 5, "holidays_pl": True, "depts": {},
+             # 2.12.0: przerwa = wyjście i powrót tego samego dnia w ciągu break_max minut (0 = bez przerw);
+             # break_paid - przerwa wliczana do czasu pracy; toggle_reset - od tej godziny pierwsze odbicie na
+             # drzwiach z odbiciami naprzemiennymi zawsze zaczyna pracę (zapomniane wyjście nie odwraca kolejnych dni)
+             "break_max": 30, "break_paid": False, "toggle_reset": "04:00"},
     "maintenance": {"clock_sync": True, "clock_max_drift": 5, "clock_check_hours": 6,
                     "backup": True, "backup_time": "02:30", "backup_keep": 14},
     "notify": {"email": {"enabled": False, "host": "", "port": 587, "security": "starttls", "user": "",
@@ -3919,13 +3928,17 @@ def roles_mode(c):
 
 
 def door_roles(c):
-    """Drzwi wejścia / wyjścia na kontrolerze z jednym czytnikiem na drzwi: {nr drzwi: 'in' | 'out'}.
-    Na kontrolerze z czytnikami wejścia i wyjścia - pusty słownik (kierunek podaje sam czytnik)."""
-    if not roles_mode(c):
-        return {}
+    """Rola drzwi liczących czas pracy: {nr drzwi: 'in' | 'out' | 'toggle'}. 'in' / 'out' tylko na kontrolerze
+    z jednym czytnikiem na drzwi (pary drzwi), 'toggle' (odbicia naprzemiennie) na każdym. Drzwi liczone po
+    czytniku z logu (wejście / wyjście) nie mają tu wpisu."""
+    allowed = ("in", "out", "toggle") if roles_mode(c) else ("toggle",)
     with db() as con:
         return {r[0]: r[1] for r in con.execute("SELECT door, role FROM door_tracking WHERE ctrl = ?", (ctrl_key(c),))
-                if 1 <= r[0] <= c.doors and r[1] in ("in", "out")}
+                if 1 <= r[0] <= c.doors and r[1] in allowed}
+
+
+def has_toggle(roles):
+    return "toggle" in roles.values()
 
 
 def tracking_reason(c):
@@ -3933,11 +3946,12 @@ def tracking_reason(c):
     if not roles_mode(c):
         return "" if tracked_doors(c) else "Żadne drzwi nie liczą czasu pracy - zaznacz je w zakładce „Drzwi”."
     roles = set(door_roles(c).values())
-    if roles == {"in", "out"}:
+    if {"in", "out"} <= roles or "toggle" in roles:
         return ""
     return ("Ten kontroler ma przy drzwiach tylko czytnik wejścia - wskaż w zakładce „Drzwi”, które drzwi są "
-            "wejściem, a które wyjściem (" + ("brakuje drzwi wyjścia" if roles == {"in"} else
-                                              "brakuje drzwi wejścia" if roles == {"out"} else "nie wybrano żadnych") + ").")
+            "wejściem, a które wyjściem, albo ustaw drzwi z odbiciami naprzemiennymi (" +
+            ("brakuje drzwi wyjścia" if roles == {"in"} else
+             "brakuje drzwi wejścia" if roles == {"out"} else "nie wybrano żadnych") + ").")
 
 
 def tracked_doors(c):
@@ -3949,12 +3963,17 @@ def tracked_doors(c):
 
 
 def reader_sql(roles, door_col="s.door", reader_col="s.reader"):
-    """Wyrażenie SQL z kierunkiem odbicia: rola drzwi (pary drzwi), a dla drzwi bez roli czytnik z logu.
-    Wartości w CASE to liczby i stałe 'in'/'out' z door_roles - bez danych od użytkownika."""
+    """Wyrażenie SQL z kierunkiem odbicia: rola drzwi (pary drzwi, 'toggle' = odbicia naprzemiennie - kierunek
+    ustala dopiero work_sessions), a dla drzwi bez roli czytnik z logu.
+    Wartości w CASE to liczby i stałe z door_roles - bez danych od użytkownika."""
     if not roles:
         return reader_col
-    return "CASE " + door_col + "".join(f" WHEN {int(d)} THEN '{'out' if r == 'out' else 'in'}'"
-                                        for d, r in sorted(roles.items())) + f" ELSE {reader_col} END"
+    return "CASE " + door_col + "".join(
+        f" WHEN {int(d)} THEN '{r if r in ('out', 'toggle') else 'in'}'"
+        for d, r in sorted(roles.items())) + f" ELSE {reader_col} END"
+
+
+READERS_SQL = "('in', 'out', 'toggle')"
 
 
 def tracking_state():
@@ -3964,26 +3983,31 @@ def tracking_state():
     names = {d["n"]: d["name"] for d in c.info.get("doors_list", [])}
     reason = tracking_reason(c)
     return {"supported": True, "mode": "roles" if roles_mode(c) else "readers", "ready": not reason,
-            "reason": reason,
+            "reason": reason, "toggle": has_toggle(roles), "toggle_reset": setting("work").get("toggle_reset") or "04:00",
             "doors": [{"n": n, "name": names.get(n, ""), "enabled": n in on, "role": roles.get(n, "")}
                       for n in range(1, c.doors + 1)]}
 
 
 def tracking_set(door, enabled, role=None):
+    """role: '' = nie licz; 'in' / 'out' = pary drzwi (kontroler z jednym czytnikiem na drzwi); 'both' = czytnik
+    wejścia i wyjścia (zapisywane jako pusta rola); 'toggle' = odbicia naprzemiennie. Bez roli - stare API
+    (enabled): włącza drzwi w domyślnym trybie modelu."""
     c = require_active()
     door = c._door(door)
-    if roles_mode(c) and role is None:
-        role = "in" if enabled else ""
-    if role not in (None, "", "in", "out"):
+    if role is None:
+        role = ("in" if roles_mode(c) else "both") if enabled else ""
+    if role not in ("", "in", "out", "both", "toggle"):
         raise ControllerError("Nieprawidłowa rola drzwi")
-    if role is not None and not roles_mode(c) and role:
+    if role in ("in", "out") and not roles_mode(c):
         raise ControllerError("Te drzwi mają czytnik wejścia i wyjścia - wystarczy włączyć analizę czasu pracy")
+    if role == "both" and roles_mode(c):
+        raise ControllerError("Ten kontroler ma przy drzwiach tylko czytnik wejścia - wybierz wejście, wyjście "
+                              "albo odbicia naprzemiennie")
     with db() as con:
-        if role is not None and role:
+        if role:
             con.execute("INSERT INTO door_tracking(ctrl, door, role) VALUES (?, ?, ?) "
-                        "ON CONFLICT(ctrl, door) DO UPDATE SET role = excluded.role", (ctrl_key(c), door, role))
-        elif role is None and enabled:
-            con.execute("INSERT OR IGNORE INTO door_tracking(ctrl, door) VALUES (?, ?)", (ctrl_key(c), door))
+                        "ON CONFLICT(ctrl, door) DO UPDATE SET role = excluded.role",
+                        (ctrl_key(c), door, "" if role == "both" else role))
         else:
             con.execute("DELETE FROM door_tracking WHERE ctrl = ? AND door = ?", (ctrl_key(c), door))
     return tracking_state()
@@ -4172,7 +4196,8 @@ def log_local(q):
     c = require_active()
     key = ctrl_key(c)
     where, args = _log_filters(key, _b(q, "card"), _b(q, "dept"), _b(q, "from"), _b(q, "to"))
-    rsql = reader_sql(door_roles(c))       # pary drzwi: odbicie na drzwiach wyjścia pokazane jako wyjście
+    roles = door_roles(c)
+    rsql = reader_sql(roles)       # pary drzwi: odbicie na drzwiach wyjścia pokazane jako wyjście
     try:
         page = max(int(_b(q, "page", "1")), 1)
     except ValueError:
@@ -4185,6 +4210,12 @@ def log_local(q):
             "LEFT JOIN people p ON p.card = s.card LEFT JOIN departments d ON d.id = p.dept_id "
             f"WHERE {where} ORDER BY s.time DESC, s.record DESC LIMIT ? OFFSET ?",
             args + [LOG_PAGE_SIZE, (page - 1) * LOG_PAGE_SIZE])]
+    # odbicia naprzemienne: kierunek (początek / koniec pracy) zależy od wcześniejszych odbić tej osoby
+    marks = toggle_marks(c, roles, [(r["card"], r["time"], r["record"]) for r in rows
+                                    if r["reader"] == "toggle" and r["card"] and (r["granted"] or r["passed"])])
+    for r in rows:
+        if r["reader"] == "toggle":
+            r["toggle"] = marks.get((r["card"], r["time"], r["record"]), "")
     denied = [r for r in rows if r["card"] and not r["granted"] and not r["passed"]]
     # listę kart czytamy tylko wtedy, gdy na stronie jest odmowa, przy której ma to znaczenie
     cards = _cards_now(c) if any(r["reason"] in DENY_NOT_STORED or not r["reason"] for r in denied) else None
@@ -4196,21 +4227,112 @@ def log_local(q):
 
 
 # -- czas pracy --
-def work_sessions(events, now):
-    """Łączy odbicia jednej karty w pobyty. events = [(datetime, "in"|"out"[, korekta])] rosnąco.
+def track_events(con, c, roles, doors, since, until=None, cards=None):
+    """Przyjęte odbicia na drzwiach liczących czas pracy: kopia logu + zdarzenia na żywo (jeszcze nie w kopii,
+    bez dubli - ten sam rekord jest w obu) + korekty. Zwraca [(karta, czas, kierunek, rekord, oryginalny nr karty)]
+    posortowane jak w raporcie; karta = numer po wymianach (card_aliases), kierunek 'in' / 'out' / 'toggle'."""
+    key = ctrl_key(c)
+    until = until or "9999-12-31 23:59:59"
+    dm = ",".join("?" * len(doors))
+    cf, cargs = "", []
+    if cards is not None:
+        cards = sorted(cards) or [""]
+        cf = f" AND card IN ({','.join('?' * len(cards))})"
+        cargs = list(cards)
+    rows = con.execute(
+        f"SELECT card, time, {reader_sql(roles)} AS reader, record, 0 AS src FROM swipes s WHERE ctrl = ? "
+        f"AND time >= ? AND time <= ? AND card <> '' AND {reader_sql(roles)} IN {READERS_SQL} AND door IN ({dm}) "
+        f"AND (granted = 1 OR {PASSED_SQL}){cf} "
+        f"UNION ALL SELECT card, time, {reader_sql(roles, 'door', DIR_SQL)}, record, 1 FROM live_events "
+        f"WHERE ctrl = ? AND time >= ? AND time <= ? AND type = 1 AND granted = 1 AND card <> '' AND door IN ({dm}){cf} "
+        f"UNION ALL SELECT card, time, reader, 0, 2 FROM work_corrections WHERE ctrl = ? AND time >= ? AND time <= ? "
+        f"AND deleted = ''{cf}",
+        [key, since, until, *doors, *cargs, key, since, until, *doors, *cargs, key, since, until, *cargs]).fetchall()
+    alias = card_aliases(con)
+    seen, out = set(), []
+    for r in sorted(rows, key=lambda r: r["src"]):         # kopia logu przed zdarzeniami na żywo
+        if r["src"] < 2:
+            if (r["record"], r["time"]) in seen:
+                continue
+            seen.add((r["record"], r["time"]))
+        out.append((alias.get(r["card"], r["card"]), r["time"], r["reader"], r["record"], r["card"]))
+    out.sort(key=lambda e: (e[0], e[1], e[3]))
+    return out
+
+
+def toggle_marks(c, roles, items):
+    """Kierunek odbić na drzwiach z odbiciami naprzemiennymi (do logu i podglądu na żywo).
+    items = [(karta, czas, rekord)] -> {(karta, czas, rekord): 'in' | 'out' | 'skip'}."""
+    if not items or not has_toggle(roles):
+        return {}
+    times = [datetime.datetime.strptime(t, "%Y-%m-%d %H:%M:%S") for _, t, _ in items]
+    # zapas wstecz: pierwsza doba, od której kolejność odbić na pewno zaczyna się od wejścia
+    since = (min(times) - datetime.timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")
+    until = max(times).strftime("%Y-%m-%d %H:%M:%S")
+    with db() as con:
+        alias = card_aliases(con)
+        finals = {alias.get(card_key(k), card_key(k)) for k, _, _ in items}
+        cards = {k for k in finals} | {o for o, n in alias.items() if n in finals}
+        evs = track_events(con, c, roles, tracked_doors(c), since, until, cards)
+    reset = toggle_reset_min()
+    now = datetime.datetime.now()
+    out = {}
+    for _, group in itertools.groupby(evs, key=lambda e: e[0]):
+        group = list(group)
+        marks = []
+        work_sessions([(datetime.datetime.strptime(e[1], "%Y-%m-%d %H:%M:%S"), e[2]) for e in group], now, reset, marks)
+        for e, m in zip(group, marks):
+            if e[2] == "toggle":
+                out[(e[4], e[1], e[3])] = m
+    return out
+
+
+def toggle_reset_min(wcfg=None):
+    """Godzina „nowej doby” odbić naprzemiennych w minutach od północy (ustawienie work.toggle_reset)."""
+    try:
+        h, m = _hhmm((wcfg or setting("work")).get("toggle_reset") or "04:00").split(":")
+    except ControllerError:
+        return 240
+    return int(h) * 60 + int(m)
+
+
+def work_sessions(events, now, reset_min=240, marks=None):
+    """Łączy odbicia jednej karty w pobyty. events = [(datetime, "in"|"out"|"toggle"[, korekta])] rosnąco.
     Zwraca (pobyty, wyjścia bez wejścia). Pobyt: start, end, state, manual (notatki korekt):
       ok      - wejście i wyjście,
       ongoing - wejście dziś, bez wyjścia (liczone do teraz),
       no_out  - brak odbicia przy wyjściu (nie liczony).
+    Ostatni, niezamknięty pobyt ma open=True (do „kto w środku”).
     Powtórne wejście w trakcie pobytu (podwójne przyłożenie, wejście bez wyjścia na przerwę)
-    nie przerywa pobytu - liczy się od pierwszego wejścia."""
+    nie przerywa pobytu - liczy się od pierwszego wejścia.
+    "toggle" (drzwi z odbiciami naprzemiennymi): poza pobytem = wejście, w trakcie pobytu = wyjście. Drugie
+    odbicie w ciągu TOGGLE_DEBOUNCE s po poprzednim jest pomijane (podwójne przyłożenie), a pierwsze odbicie po
+    godzinie reset_min (minuty od północy) nowej doby zawsze zaczyna pobyt - zapomniane wyjście zamyka poprzedni
+    pobyt jako no_out, zamiast odwracać kolejne odbicia. marks (lista) dostaje dla każdego zdarzenia ustalony
+    kierunek: "in", "out" albo "skip" (pominięte podwójne przyłożenie)."""
     sessions, stray = [], []
-    start, manual = None, []
+    start, manual, last_toggle, toggled = None, [], None, False
+    shift = datetime.timedelta(minutes=reset_min)
+
+    def doba(x):
+        return (x - shift).date()
     for item in events:
         t, reader, note = item[0], item[1], (item[2] if len(item) > 2 else None)
-        if start is not None and (t - start).total_seconds() > MAX_SESSION:
+        if reader == "toggle":
+            toggled = True
+            if last_toggle is not None and 0 <= (t - last_toggle).total_seconds() < TOGGLE_DEBOUNCE:
+                if marks is not None:
+                    marks.append("skip")
+                continue
+            last_toggle = t
+        if start is not None and ((t - start).total_seconds() > MAX_SESSION or
+                                  (reader == "toggle" and doba(t) != doba(start))):
             sessions.append({"start": start, "end": None, "state": "no_out", "manual": manual})
             start, manual = None, []
+        if reader == "toggle":
+            reader = "in" if start is None else "out"
+        if marks is not None:
+            marks.append(reader)
         if reader == "in":
             if start is None:
                 start, manual = t, ([note] if note is not None else [])
@@ -4221,11 +4343,28 @@ def work_sessions(events, now):
                              "manual": manual + ([note] if note is not None else [])})
             start, manual = None, []
     if start is not None:
-        if start.date() == now.date() and 0 <= (now - start).total_seconds() <= MAX_SESSION:
-            sessions.append({"start": start, "end": now, "state": "ongoing", "manual": manual})
+        today = start.date() == now.date() or (toggled and doba(start) == doba(now))
+        if today and 0 <= (now - start).total_seconds() <= MAX_SESSION:
+            sessions.append({"start": start, "end": now, "state": "ongoing", "manual": manual, "open": True})
         else:
-            sessions.append({"start": start, "end": None, "state": "no_out", "manual": manual})
+            sessions.append({"start": start, "end": None, "state": "no_out", "manual": manual, "open": True})
     return sessions, stray
+
+
+def day_breaks(sessions, break_max):
+    """Odstępy między kolejnymi zamkniętymi pobytami jednego dnia (sessions jak w raporcie, rosnąco):
+    do break_max sekund - przerwa (np. lunch: wyjście 11:30, powrót 12:00), dłuższe - wyjście w trakcie dnia."""
+    out = []
+    for a, b in zip(sessions, sessions[1:]):
+        if a["state"] != "ok" or not a["out"]:
+            continue
+        gap = int((datetime.datetime.strptime(b["in"], "%Y-%m-%d %H:%M:%S") -
+                   datetime.datetime.strptime(a["out"], "%Y-%m-%d %H:%M:%S")).total_seconds())
+        if gap <= 0:
+            continue
+        out.append({"from": a["out"], "to": b["in"], "seconds": gap,
+                    "kind": "break" if break_max and gap <= break_max else "away"})
+    return out
 
 
 def easter(year):
@@ -4289,7 +4428,8 @@ def worktime(q, c=None):
     tracked = tracked_doors(c)
     roles = door_roles(c)
     place = _b(q, "place", "all")
-    if place in ("", "all") or roles:      # pary drzwi: wejście na jednych, wyjście na drugich - tylko razem
+    # pary drzwi: wejście na jednych, wyjście na drugich - tylko razem
+    if place in ("", "all") or any(r in ("in", "out") for r in roles.values()):
         doors = tracked
     elif place.isdigit() and int(place) in tracked:
         doors = [int(place)]
@@ -4307,7 +4447,7 @@ def worktime(q, c=None):
     one = datetime.timedelta(days=1)
     where, args = _log_filters(key, card, dept, (d_from - one).isoformat(), (d_to + one).isoformat())
     rsql = reader_sql(roles)
-    where += (f" AND (s.granted = 1 OR {PASSED_SQL}) AND s.card <> '' AND {rsql} IN ('in', 'out')"
+    where += (f" AND (s.granted = 1 OR {PASSED_SQL}) AND s.card <> '' AND {rsql} IN {READERS_SQL}"
               f" AND s.door IN ({','.join('?' * len(doors))})")
     cwhere, cargs = _log_filters(key, card, dept, (d_from - one).isoformat(), (d_to + one).isoformat())
     with db() as con:
@@ -4326,6 +4466,7 @@ def worktime(q, c=None):
     wcfg = setting("work")
     free = _free_days(c, d_from, d_to, wcfg)
     tolerance = int(wcfg.get("late_tolerance") or 0)
+    reset_min = toggle_reset_min(wcfg)
     now = datetime.datetime.now()
     out = {}
     for card_no, evs in itertools.groupby(events, key=lambda r: r[0]):
@@ -4335,7 +4476,7 @@ def worktime(q, c=None):
                 parsed.append((datetime.datetime.strptime(t, "%Y-%m-%d %H:%M:%S"), reader, note))
             except ValueError:
                 continue
-        sessions, stray = work_sessions(parsed, now)
+        sessions, stray = work_sessions(parsed, now, reset_min)
         days = {}
 
         def day(dt):
@@ -4373,10 +4514,18 @@ def worktime(q, c=None):
         dcfg = wcfg.get("depts", {}).get(str(p.get("dept_id")), {}) if p.get("dept_id") else {}
         norm = int(dcfg.get("norm_min") or wcfg.get("norm_min") or 0) * 60
         shift_start = dcfg.get("start") or ""
+        break_max = int(dcfg["break_max"] if "break_max" in dcfg else wcfg.get("break_max") or 0) * 60
+        break_paid = bool(wcfg.get("break_paid"))
         sess = [s_ for d in r["days"] for s_ in d["sessions"]]
         by_day = {d["date"]: d for d in r["days"]}
-        overtime = late_count = late_min = 0
+        overtime = late_count = late_min = breaks_total = 0
         for d in r["days"]:
+            # przerwa: wyjście i powrót tego samego dnia w ciągu break_max - przy break_paid wliczana do czasu pracy
+            d["breaks"] = day_breaks(d["sessions"], break_max)
+            d["break_seconds"] = sum(b["seconds"] for b in d["breaks"] if b["kind"] == "break")
+            if break_paid:
+                d["seconds"] += d["break_seconds"]
+            breaks_total += d["break_seconds"]
             dd = datetime.date.fromisoformat(d["date"])
             d["free"] = free.get(dd) or ("weekend" if dd.weekday() >= 5 else "")
             d["overtime"] = d["seconds"] if d["free"] else max(0, d["seconds"] - norm) if norm else 0
@@ -4401,12 +4550,13 @@ def worktime(q, c=None):
                  inside=any(s_["state"] == "ongoing" for s_ in sess), corrections=sum(len(s_["manual"]) for s_ in sess),
                  norm_seconds=norm_total, balance=seconds - norm_total if norm else None, overtime=overtime,
                  late_count=late_count, late_minutes=late_min, absent=absent, shift_start=shift_start,
-                 norm_day=norm)
+                 norm_day=norm, break_seconds=breaks_total, break_max=break_max, break_paid=break_paid)
         rows.append(r)
     rows.sort(key=lambda r: ((r["dept"] or "~").lower(), (r["name"] or "~").lower(), r["card"]))
     return {"from": d_from.isoformat(), "to": d_to.isoformat(), "doors": doors, "rows": rows,
             "seconds": sum(r["seconds"] for r in rows), "sync": _sync_public(key),
             "generated": now.strftime("%Y-%m-%d %H:%M:%S"), "work_days": len([d for d in work_days if d <= last_day]),
+            "break_paid": bool(wcfg.get("break_paid")), "toggle": has_toggle(roles),
             "work_days_total": len(work_days), "free": {d.isoformat(): n for d, n in sorted(free.items())},
             "controller": saved_name(c) or c.host}
 
@@ -4436,7 +4586,15 @@ def worktime_csv(q):
                                    _hm(s_["seconds"]), s_["seconds"] // 60, "; ".join(x for x in extra if x)])
             for t in d["stray"]:
                 w.writerow(base + [d["date"], "", t[11:], "", "", _tr("brak odbicia przy wejściu - nie liczone")])
+            for b in d.get("breaks", []):
+                paid = b["kind"] == "break" and r.get("break_paid")
+                w.writerow(base + [d["date"], b["from"][11:], b["to"][11:], _hm(b["seconds"]) if paid else "",
+                                   b["seconds"] // 60 if paid else "",
+                                   _tr("przerwa - wliczona do czasu pracy" if paid else "przerwa - nie wliczona"
+                                       if b["kind"] == "break" else "wyjście w trakcie dnia - nie liczone")])
         summary = [f"dni z pracą: {r['days_worked']}", f"nadgodziny: {_hm(r['overtime'])}"]
+        if r.get("break_seconds"):
+            summary.append(f"przerwy: {_hm(r['break_seconds'])}" + (" (wliczone)" if r.get("break_paid") else ""))
         if r["balance"] is not None:
             summary += [f"norma: {_hm(r['norm_seconds'])}", f"saldo: {_hm(r['balance'])}"]
         if r["late_count"]:
@@ -4497,6 +4655,8 @@ def work_settings_save(raw):
     try:
         cfg["norm_min"] = max(0, min(24 * 60, int(round(float(cfg["norm_min"])))))
         cfg["late_tolerance"] = max(0, min(240, int(cfg["late_tolerance"])))
+        cfg["break_max"] = max(0, min(240, int(cfg["break_max"])))
+        cfg["toggle_reset"] = _hhmm(str(cfg.get("toggle_reset") or "04:00"))
         depts = {}
         for k, v in (cfg.get("depts") or {}).items():
             if not str(k).isdigit() or not isinstance(v, dict):
@@ -4506,12 +4666,15 @@ def work_settings_save(raw):
                 item["norm_min"] = max(0, min(24 * 60, int(round(float(v["norm_min"])))))
             if v.get("start"):
                 item["start"] = _hhmm(v["start"])
+            if str(v.get("break_max", "")).strip() != "":
+                item["break_max"] = max(0, min(240, int(v["break_max"])))
             if item:
                 depts[str(k)] = item
         cfg["depts"] = depts
     except (TypeError, ValueError):
         raise ControllerError("Nieprawidłowa liczba w ustawieniach czasu pracy")
     cfg["holidays_pl"] = bool(cfg.get("holidays_pl"))
+    cfg["break_paid"] = bool(cfg.get("break_paid"))
     setting_save("work", cfg)
     return dict(work_settings(), ok=True)
 
@@ -4533,15 +4696,26 @@ def _live_state(key):
 
 
 def event_in(ev, roles=None):
-    """Czy odbicie jest wejściem: rola drzwi (pary drzwi, ACB-004), a bez niej czytnik z rekordu."""
+    """Czy odbicie jest wejściem: rola drzwi (pary drzwi, ACB-004), przy odbiciach naprzemiennych kierunek
+    ustalony z wcześniejszych odbić (ev["toggle"]), a bez roli czytnik z rekordu."""
     role = (roles or {}).get(ev["door"])
+    if role == "toggle":
+        return ev.get("toggle") != "out"
     return role == "in" if role else ev["dir"] == WG_DIR_IN
+
+
+def _toggle_word(ev, roles):
+    """Opis odbicia na drzwiach z odbiciami naprzemiennymi (None = drzwi bez tej roli)."""
+    if (roles or {}).get(ev["door"]) != "toggle":
+        return None
+    return {"in": "początek pracy", "out": "koniec pracy",
+            "skip": "powtórne odbicie (pominięte)"}.get(ev.get("toggle"), "odbicie")
 
 
 def event_text(ev, roles=None):
     reason = WG_REASONS.get(ev["reason"], f"kod {ev['reason']}")
     if ev["type"] == WG_EVENT_SWIPE:
-        where = "wejście" if event_in(ev, roles) else "wyjście"
+        where = _toggle_word(ev, roles) or ("wejście" if event_in(ev, roles) else "wyjście")
         return where if ev["granted"] else f"odmowa ({where}): {reason}"
     if ev["type"] == 3:
         return f"alarm: {reason}"
@@ -4552,6 +4726,8 @@ def event_kind(ev, roles=None):
     if ev["type"] == 3 or ev["reason"] in WG_ALARM_REASONS:
         return "alarm"
     if ev["type"] == WG_EVENT_SWIPE:
+        if ev["granted"] and ev.get("toggle") == "skip" and (roles or {}).get(ev["door"]) == "toggle":
+            return "skip"
         return ("in" if event_in(ev, roles) else "out") if ev["granted"] else "denied"
     return "device"
 
@@ -4563,7 +4739,7 @@ def _live_text(c, ev, card, roles=None):
         hit = _CARDS_NOW.get(ctrl_key(c))
         cards = hit[1] if hit else _CARDS.get(ctrl_key(c))
         if cards is not None and card not in cards:
-            return f"odmowa ({'wejście' if event_in(ev, roles) else 'wyjście'}): {NOT_STORED_TEXT}"
+            return f"odmowa ({_toggle_word(ev, roles) or ('wejście' if event_in(ev, roles) else 'wyjście')}): {NOT_STORED_TEXT}"
     return event_text(ev, roles)
 
 
@@ -4603,6 +4779,17 @@ def _live_loop(c):
                         [(key, e["record"], e["time"].strftime("%Y-%m-%d %H:%M:%S"), e["type"], int(e["granted"]),
                           e["door"], e["dir"], card_key(e["card"]) if e["type"] == WG_EVENT_SWIPE else "", e["reason"])
                          for e in evs if e["time"]])
+                # odbicia naprzemienne: kierunek z wcześniejszych odbić tej osoby (zdarzenia są już w live_events)
+                tog = [e for e in evs if e["time"] and e["type"] == WG_EVENT_SWIPE and e["granted"]
+                       and roles.get(e["door"]) == "toggle"]
+                if tog:
+                    try:
+                        mk = toggle_marks(c, roles, [(card_key(e["card"]), e["time"].strftime("%Y-%m-%d %H:%M:%S"),
+                                                      e["record"]) for e in tog])
+                    except Exception:
+                        mk = {}
+                    evs = [dict(e, toggle=mk.get((card_key(e["card"]), e["time"].strftime("%Y-%m-%d %H:%M:%S"),
+                                                  e["record"]), "")) if e in tog else e for e in evs]
                 for e in evs:
                     if e["time"] is None:
                         continue
@@ -4658,6 +4845,8 @@ def presence(c=None):
     key = ctrl_key(c)
     roles = door_roles(c)
     doors = tracked_doors(c) or list(range(1, c.doors + 1))
+    if has_toggle(roles):
+        return _presence_toggle(c, key, roles, doors)
     since = (datetime.datetime.now() - datetime.timedelta(seconds=MAX_SESSION)).strftime("%Y-%m-%d %H:%M:%S")
     marks = ",".join("?" * len(doors))
     with db() as con:
@@ -4688,6 +4877,35 @@ def presence(c=None):
         p = people.get(card) or {}
         inside.append({"card": card, "name": p.get("name") or names.get(card, ""), "dept": p.get("dept") or "",
                        "since": v["since"], "last": v["last"]})
+    inside.sort(key=lambda x: ((x["dept"] or "~").lower(), (x["name"] or "~").lower(), x["card"]))
+    return {"inside": inside, "count": len(inside), "doors": doors, "generated": _now_str(),
+            "sync": _sync_public(key), "controller": saved_name(c) or c.host}
+
+
+def _presence_toggle(c, key, roles, doors):
+    """„Kto w środku” przy drzwiach z odbiciami naprzemiennymi: kierunek odbicia zależy od poprzednich, więc
+    pobyty liczy work_sessions (jak raport), z zapasem dwóch dób wstecz. W środku = niezamknięty pobyt
+    sprzed najwyżej 16 h. Osoba na przerwie (wyszła i jeszcze nie wróciła) jest na zewnątrz."""
+    now = datetime.datetime.now()
+    since = (now - datetime.timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")
+    with db() as con:
+        evs = track_events(con, c, roles, doors, since)
+        people = _people_map(con)
+        names = _log_names(con, key)
+    reset = toggle_reset_min()
+    inside = []
+    for card, group in itertools.groupby(evs, key=lambda e: e[0]):
+        group = list(group)
+        marks = []
+        sessions, _ = work_sessions([(datetime.datetime.strptime(e[1], "%Y-%m-%d %H:%M:%S"), e[2]) for e in group],
+                                    now, reset, marks)
+        last = sessions[-1] if sessions else None
+        if not last or not last.get("open") or not 0 <= (now - last["start"]).total_seconds() <= MAX_SESSION:
+            continue
+        p = people.get(card) or {}
+        seen = [e[1] for e, m in zip(group, marks) if m != "skip"]
+        inside.append({"card": card, "name": p.get("name") or names.get(card, ""), "dept": p.get("dept") or "",
+                       "since": last["start"].strftime("%Y-%m-%d %H:%M:%S"), "last": seen[-1] if seen else ""})
     inside.sort(key=lambda x: ((x["dept"] or "~").lower(), (x["name"] or "~").lower(), x["card"]))
     return {"inside": inside, "count": len(inside), "doors": doors, "generated": _now_str(),
             "sync": _sync_public(key), "controller": saved_name(c) or c.host}
@@ -5250,6 +5468,9 @@ def print_worktime(q):
                 notes += [f"korekta: {m['note']}" for m in s_["manual"]]
             if d["stray"]:
                 notes.append("brak wejścia")
+            for b in d.get("breaks", []):
+                notes.append(f"{'przerwa' if b['kind'] == 'break' else 'wyjście'} {b['from'][11:16]}-{b['to'][11:16]}"
+                             + (" (wliczona)" if b["kind"] == "break" and r.get("break_paid") else ""))
             ins = "<br>".join(s_["in"][11:16] for s_ in d["sessions"])
             outs = "<br>".join((s_["out"][11:16] if s_["state"] == "ok" else "…" if s_["state"] == "ongoing" else "?")
                                for s_ in d["sessions"])
@@ -5265,6 +5486,8 @@ def print_worktime(q):
                         f"Saldo: <b>{_hm(r['balance'])}</b>"]
         if r["late_count"]:
             summary.append(f"Spóźnienia: <b>{r['late_count']}</b> ({r['late_minutes']} min)")
+        if r.get("break_seconds"):
+            summary.append(f"Przerwy: <b>{_hm(r['break_seconds'])}</b>" + (" (wliczone)" if r.get("break_paid") else ""))
         if r["absent"]:
             summary.append(f"Dni robocze bez odbić: <b>{len(r['absent'])}</b>")
         pages.append(
@@ -6158,7 +6381,8 @@ AUDIT_POST = {
     "/api/people/assign": ("Przypisanie do działu", lambda b: f"karta {_b(b, 'card')} ({_b(b, 'name')}) → "
                                                               f"{_dept_txt(b) or 'bez działu'}"),
     "/api/tracking": ("Analiza czasu pracy drzwi", lambda b: f"{_door_txt(b)}: " + (
-        {"in": "drzwi wejścia", "out": "drzwi wyjścia", "": "nie liczą czasu pracy"}.get(_b(b, "role"), _b(b, "role"))
+        {"in": "drzwi wejścia", "out": "drzwi wyjścia", "both": "czytnik wejścia i wyjścia",
+         "toggle": "odbicia naprzemiennie (początek / koniec pracy)", "": "nie liczą czasu pracy"}.get(_b(b, "role"), _b(b, "role"))
         if "role" in b else ("włączona" if _b(b, "enabled") == "1" else "wyłączona"))),
     "/api/entryhours": ("Zapis godzin wejścia", lambda b: ""),
     "/api/addcard": ("Dodanie karty", lambda b: f"karta {_b(b, 'card')} ({_b(b, 'name')})"
@@ -7616,14 +7840,21 @@ tr.past td{opacity:.55}
         </ul></div></details>
     </div>
     <div class="card" data-role="admin">
-      <details id="wsBox"><summary style="cursor:pointer"><b>Normy i początek zmiany działów</b> <span class="muted small">- do salda, nadgodzin i spóźnień</span></summary>
+      <details id="wsBox"><summary style="cursor:pointer"><b>Normy, przerwy i początek zmiany działów</b> <span class="muted small">- do salda, nadgodzin, spóźnień i przerw</span></summary>
         <div class="form" style="margin-top:14px">
           <label class="fld"><span class="lbl">Norma dzienna (h)</span><input type="number" id="wsNorm" min="0" max="24" step="0.25"></label>
           <label class="fld"><span class="lbl">Tolerancja spóźnienia (min)</span><input type="number" id="wsTol" min="0" max="240"></label>
           <label class="fld"><span class="lbl">&nbsp;</span><span class="small"><input type="checkbox" id="wsPl"> święta ustawowe (PL) to dni wolne</span></label>
         </div>
-        <div class="tw"><table><thead><tr><th>Dział</th><th>Norma dzienna (h)</th><th>Początek zmiany</th></tr></thead><tbody id="wsDepts"></tbody></table></div>
-        <p class="hint">Puste pole normy = norma domyślna. Pusty początek zmiany = bez liczenia spóźnień w tym dziale.</p>
+        <div class="form" style="margin-top:10px">
+          <label class="fld"><span class="lbl">Najdłuższa przerwa (min)</span><input type="number" id="wsBreak" min="0" max="240"></label>
+          <label class="fld"><span class="lbl">&nbsp;</span><span class="small"><input type="checkbox" id="wsBreakPaid"> przerwa wliczana do czasu pracy</span></label>
+          <label class="fld"><span class="lbl">Odbicia naprzemienne: nowa doba od</span><input type="time" id="wsReset"></label>
+        </div>
+        <p class="hint"><b>Przerwa</b> - wyjście i powrót tego samego dnia w ciągu podanej liczby minut (np. odbicie 11:30 i 12:00 na lunch) panel pokazuje jako przerwę w trakcie pracy, a nie dwie osobne zmiany. Dłuższe wyjście to „wyjście w trakcie dnia” i nie jest liczone. 0 = bez przerw.
+          Przy drzwiach z <b>odbiciami naprzemiennymi</b> pierwsze odbicie po godzinie „nowa doba od” zawsze zaczyna pracę - ustaw ją przed najwcześniejszą zmianą i po najpóźniejszym wyjściu.</p>
+        <div class="tw"><table><thead><tr><th>Dział</th><th>Norma dzienna (h)</th><th>Początek zmiany</th><th>Przerwa (min)</th></tr></thead><tbody id="wsDepts"></tbody></table></div>
+        <p class="hint">Puste pole normy lub przerwy = wartość domyślna. Pusty początek zmiany = bez liczenia spóźnień w tym dziale.</p>
         <button class="btn" onclick="saveWorkSettings(this)">Zapisz ustawienia</button>
       </details>
     </div>
@@ -8435,7 +8666,7 @@ function renderDoorButtons(info){
 
 // --- na żywo (zdarzenia z kontrolera co sekundę) i osoby w środku ---
 let liveSeq=null,liveBuf=[],liveBusy=false;
-const LIVE_ICON={in:'➡️🚪',out:'🚪➡️',denied:'⛔',alarm:'🚨',device:'⚙️',warn:'⏰🚪',info:'🚪✅'};
+const LIVE_ICON={in:'➡️🚪',out:'🚪➡️',skip:'🔁',denied:'⛔',alarm:'🚨',device:'⚙️',warn:'⏰🚪',info:'🚪✅'};
 async function livePoll(){if(liveBusy||isOffline())return;liveBusy=true;
   try{const d=await api('/api/live?after='+(liveSeq||0));
     const first=liveSeq===null;liveSeq=d.seq;
@@ -8522,9 +8753,9 @@ function renderDoorParams(s){
     <td><input type="text" id="doorName${d.n}" maxlength="32" style="width:100%;min-width:160px" value="${esc(d.name)}" data-orig="${esc(d.name)}" onkeydown="if(event.key==='Enter')saveDoor(${d.n})" ${adm?'':'disabled'}></td>
     <td><input type="number" id="doorDelay${d.n}" min="0" max="255" style="width:90px" value="${esc(delay)}" data-orig="${esc(delay)}" onkeydown="if(event.key==='Enter')saveDoor(${d.n})" ${adm?'':'disabled'}></td>
     <td class="muted small" style="white-space:nowrap">${inout?'wejście / wyjście':'wejście'}</td>
-    <td>${inout?`<label class="small" style="white-space:nowrap"><input type="checkbox" id="track${d.n}" disabled onchange="saveTracking(${d.n},this)"> licz czas pobytu</label>`
-      :`<select id="track${d.n}" disabled onchange="saveTracking(${d.n},this)" title="Każde odbicie karty na tych drzwiach panel liczy jako wejście albo wyjście">
-        <option value="">nie licz</option><option value="in">➡️🚪 odbicie = wejście</option><option value="out">🚪➡️ odbicie = wyjście</option></select>`}</td>
+    <td><select id="track${d.n}" disabled onchange="saveTracking(${d.n},this)" title="${inout?'Czytnik wejścia i wyjścia: kierunek podaje czytnik. Odbicia naprzemiennie: wystarczy jeden czytnik - pierwsze odbicie dnia to początek pracy, drugie koniec.':'Każde odbicie karty na tych drzwiach panel liczy jako wejście albo wyjście, albo naprzemiennie: początek / koniec pracy'}">
+        <option value="">nie licz</option>${inout?'<option value="both">➡️🚪🚪➡️ czytnik wejścia i wyjścia</option>'
+        :'<option value="in">➡️🚪 odbicie = wejście</option><option value="out">🚪➡️ odbicie = wyjście</option>'}<option value="toggle">🔁 odbicia naprzemiennie (początek / koniec pracy)</option></select></td>
     <td class="act">${adm?`<button class="btn sm" id="doorSave${d.n}" onclick="saveDoor(${d.n})">Zapisz</button>`:''}</td></tr>`;}).join('');
   loadTracking();
   if(!doData||$('#door').classList.contains('active'))loadDoorOpen();
@@ -8704,18 +8935,20 @@ async function loadTracking(){
 function renderTracking(){const t=tracking;if(!t)return;
   const roles=t.mode==='roles';
   t.doors.forEach(d=>{const c=$('#track'+d.n);if(!c)return;
-    if(c.tagName==='SELECT')c.value=d.role||'';else c.checked=d.enabled;c.disabled=!t.supported||!can('admin');});
+    c.value=roles?(d.role||''):(d.enabled?(d.role||'both'):'');c.disabled=!t.supported||!can('admin');});
   const on=t.doors.filter(d=>d.enabled),ready=t.supported&&t.ready!==false&&on.length>0;
   const list=r=>on.filter(d=>d.role===r).map(d=>doorLabel(d)).join(', ')||'—';
+  const pairs=on.some(d=>d.role==='in'||d.role==='out'),tog=on.some(d=>d.role==='toggle');
+  const togTxt=tog?' Drzwi z odbiciami naprzemiennymi ('+list('toggle')+'): pierwsze odbicie dnia to początek pracy, następne koniec, kolejne znów początek. Drugie odbicie w ciągu 2 minut panel pomija (podwójne przyłożenie), a od godziny '+(t.toggle_reset||'04:00')+' pierwsze odbicie zawsze zaczyna pracę - zapomniane wyjście nie odwraca kolejnych dni (godzinę zmienisz w ustawieniach czasu pracy).':'';
   $('#trackNote').className='small '+(ready?'muted':'warn-t');
   $('#trackNote').textContent=!t.supported?'Analiza czasu pracy niedostępna: '+t.reason
-    :roles?(ready?'Czas pracy liczony z par drzwi - wejście: '+list('in')+'; wyjście: '+list('out')+'. Raport jest w zakładce „Czas pracy”.'
-        :'Przy drzwiach jest tylko czytnik wejścia, więc wejście i wyjście to różne drzwi: wskaż, które drzwi są wejściem, a które wyjściem (co najmniej jedne każdego rodzaju).')
-      +' Godzin wejścia nie ustawiaj na drzwiach wyjścia - zablokowałyby wyjście.'
-    :on.length?'Czas pracy liczony na drzwiach: '+on.map(d=>doorLabel(d)).join(', ')+'. Raport jest w zakładce „Czas pracy”.'
-    :'Zaznacz drzwi, na których pracownicy odbijają kartę przy wejściu i wyjściu - raport pojawi się w zakładce „Czas pracy”.';
+    :roles?(ready?(pairs?'Czas pracy liczony z par drzwi - wejście: '+list('in')+'; wyjście: '+list('out')+'.':'Czas pracy liczony na drzwiach: '+on.map(d=>doorLabel(d)).join(', ')+'.')+togTxt+' Raport jest w zakładce „Czas pracy”.'
+        :'Przy drzwiach jest tylko czytnik wejścia: wskaż, które drzwi są wejściem, a które wyjściem (co najmniej jedne każdego rodzaju), albo ustaw odbicia naprzemiennie - wtedy wystarczą jedne drzwi.')
+      +(pairs?' Godzin wejścia nie ustawiaj na drzwiach wyjścia - zablokowałyby wyjście.':'')
+    :on.length?'Czas pracy liczony na drzwiach: '+on.map(d=>doorLabel(d)).join(', ')+'.'+togTxt+' Raport jest w zakładce „Czas pracy”.'
+    :'Wybierz drzwi, na których pracownicy odbijają kartę przy wejściu i wyjściu - raport pojawi się w zakładce „Czas pracy”. Gdy pracownicy odbijają się tylko na jednym czytniku, wybierz „odbicia naprzemiennie”.';
   const sel=$('#wtPlace'),cur=sel.value;
-  sel.innerHTML=roles?(ready?'<option value="all">Wejście '+esc(list('in'))+' · wyjście '+esc(list('out'))+'</option>':'')
+  sel.innerHTML=roles&&pairs?(ready?'<option value="all">Wejście '+esc(list('in'))+' · wyjście '+esc(list('out'))+(tog?' · naprzemiennie '+esc(list('toggle')):'')+'</option>':'')
     :(on.length>1?'<option value="all">Wszystkie zaznaczone drzwi razem</option>':'')+
     on.map(d=>`<option value="${d.n}">Drzwi ${esc(doorLabel(d))}</option>`).join('');
   if([...sel.options].some(o=>o.value===cur))sel.value=cur;
@@ -8724,11 +8957,10 @@ function renderTracking(){const t=tracking;if(!t)return;
   else if(!ready)$('#wtInfo').innerHTML=(roles?esc(t.reason):'Żadne drzwi nie liczą czasu pracy.')+' <a href="#" onclick="goTab(\'door\');return false">Ustaw to w zakładce „Drzwi”</a>.';
   else if(!$('#wtBody').innerHTML&&!wtBusy)$('#wtInfo').textContent='Wybierz okres i filtry - raport przeliczy się sam.';
 }
-async function saveTracking(n,c){c.disabled=true;const sel=c.tagName==='SELECT';
-  try{tracking=await api('/api/tracking',form(sel?{door:n,role:c.value}:{door:n,enabled:c.checked?'1':'0'}));
-    toast('Drzwi #'+n+': '+(sel?{'in':'drzwi wejścia','out':'drzwi wyjścia','':'nie liczą czasu pracy'}[c.value]
-      :'analiza czasu pracy '+(c.checked?'włączona':'wyłączona')),'ok');}
-  catch(e){if(!sel)c.checked=!c.checked;toast('Błąd: '+e.message,'err');}
+async function saveTracking(n,c){c.disabled=true;
+  try{tracking=await api('/api/tracking',form({door:n,role:c.value}));
+    toast('Drzwi #'+n+': '+{'in':'drzwi wejścia','out':'drzwi wyjścia','both':'czytnik wejścia i wyjścia','toggle':'odbicia naprzemiennie (początek / koniec pracy)','':'nie liczą czasu pracy'}[c.value],'ok');}
+  catch(e){toast('Błąd: '+e.message,'err');}
   finally{renderTracking();}}
 function fillForms(){const s=lastStatus;
   renderDoorParams(s);
@@ -9155,7 +9387,9 @@ function clearFilters(k){$('#'+k+'Dept').value='';renderPersonFilter(k);['Card',
 function dirCell(r){
   if(/Remote Open/i.test(r.status))return '<span class="e">🔓</span> otwarcie z panelu';
   if(r.passed)return '<span class="e" title="kontroler odrzucił kartę w godzinach jej działu (brak PIN-u), drzwi otworzył panel">🔓➡️🚪</span> wejście (otworzył panel)';
-  const d={in:'<span class="e">➡️🚪</span> wejście',out:'<span class="e">🚪➡️</span> wyjście'}[r.reader];
+  const d=r.reader==='toggle'?({in:'<span class="e">➡️🚪</span> początek pracy',out:'<span class="e">🚪➡️</span> koniec pracy',
+      skip:'<span class="e" title="drugie odbicie w ciągu 2 minut - panel liczy je jako podwójne przyłożenie">🔁</span> powtórne odbicie (pominięte)'}[r.toggle]||'<span class="e" title="drzwi z odbiciami naprzemiennymi">🔁</span> odbicie')
+    :{in:'<span class="e">➡️🚪</span> wejście',out:'<span class="e">🚪➡️</span> wyjście'}[r.reader];
   if(!d)return '<span class="e" title="zdarzenie urządzenia">⚙️</span>';
   return (r.granted?'':'<span class="e" title="odmowa dostępu">⛔</span> ')+d;
 }
@@ -9228,7 +9462,7 @@ function renderWorktime(){const d=wtData;
       <td>${r.dept?esc(r.dept):'<span class="muted">—</span>'}</td><td>${r.days_worked}</td>
       <td><b>${fmtDur(r.seconds)}</b><br><span class="muted small">${r.days_worked?'śr. '+fmtDur(r.seconds/r.days_worked):''}</span></td>
       <td>${r.balance===null?'<span class="muted">—</span>':fmtDur(r.norm_seconds)+'<br><span class="small '+(r.balance<0?'warn-t':'ok-t')+'">'+fmtBal(r.balance)+'</span>'}</td>
-      <td>${r.overtime?fmtDur(r.overtime):'<span class="muted">—</span>'}</td>
+      <td>${r.overtime?fmtDur(r.overtime):'<span class="muted">—</span>'}${r.break_seconds?'<br><span class="muted small" title="'+(r.break_paid?'Przerwy wliczone do czasu pracy':'Przerwy nie są wliczone do czasu pracy')+'">☕ '+fmtDur(r.break_seconds)+'</span>':''}</td>
       <td>${r.late_count?'<span class="warn-t">'+r.late_count+'×</span> <span class="muted small">('+r.late_minutes+' min)</span>':r.shift_start?'<span class="muted">0</span>':'<span class="muted" title="Dział nie ma ustawionego początku zmiany">—</span>'}</td>
       <td>${r.issues?'<span class="warn-t">❓ '+r.issues+'</span> ':''}${r.absent.length?'<span class="warn-t" title="Dni robocze bez odbić: '+esc(r.absent.join(', '))+'">🚫 '+r.absent.length+'</span> ':''}${r.corrections?'<span class="corr" title="Korekty ręczne">✍️ '+r.corrections+'</span>':''}${!r.issues&&!r.absent.length&&!r.corrections?'<span class="muted">—</span>':''}</td></tr>
       <tr class="wtd" id="wtDet${i}" hidden><td colspan="9"></td></tr>`).join('')+'</tbody></table>';
@@ -9240,7 +9474,10 @@ function toggleWt(i){const tr=$('#wtDet'+i),r=wtData.rows[i];tr.hidden=!tr.hidde
   const man=s=>(s.manual||[]).map(m=>` <span class="corr" title="korekta: ${esc(m.note)} (${esc(m.login)})">✍️</span>`+(op?`<button class="iconbtn del" style="padding:1px 6px" title="Usuń korektę ${esc(m.time.slice(11,16))}" onclick="event.stopPropagation();corrDelete(${m.id})">×</button>`:'')).join('');
   const st={ok:'',ongoing:' <span class="ok-t">🟢 w środku</span>',no_out:' <span class="warn-t">❓ brak odbicia przy wyjściu - nie liczone</span>'};
   const days=r.days.map(dy=>[dy.date,`<tr><td style="white-space:nowrap"><b>${esc(dy.date)}</b>${dy.free?'<br><span class="muted small">'+esc(dy.free==='weekend'?'weekend':dy.free)+'</span>':''}${dy.late?'<br><span class="warn-t small">spóźnienie '+dy.late+' min</span>':''}</td><td>`+
-      dy.sessions.map(s=>`<span class="e">➡️🚪</span> ${hm(s.in)} → ${s.state==='ok'?'<span class="e">🚪➡️</span> '+hm(s.out)+(s.out.slice(0,10)!==dy.date?' <span class="muted">('+esc(s.out.slice(0,10))+')</span>':''):s.state==='ongoing'?'…':'❓'}${s.seconds?' <span class="muted">('+fmtDur(s.seconds)+')</span>':''}${st[s.state]}${man(s)}${s.state==='no_out'?add(r.card,dy.date,'out','16:00','dopisz wyjście'):''}`).concat(
+      dy.sessions.map(s=>`<span class="e">➡️🚪</span> ${hm(s.in)} → ${s.state==='ok'?'<span class="e">🚪➡️</span> '+hm(s.out)+(s.out.slice(0,10)!==dy.date?' <span class="muted">('+esc(s.out.slice(0,10))+')</span>':''):s.state==='ongoing'?'…':'❓'}${s.seconds?' <span class="muted">('+fmtDur(s.seconds)+')</span>':''}${st[s.state]}${man(s)}${s.state==='no_out'?add(r.card,dy.date,'out','16:00','dopisz wyjście'):''}`+
+        (dy.breaks||[]).filter(b=>b.from===s.out).map(b=>b.kind==='break'
+          ?`<br><span class="muted">☕ przerwa ${hm(b.from)}–${hm(b.to)} (${fmtDur(b.seconds)})${r.break_paid?' - wliczona do czasu pracy':' - nie wliczona'}</span>`
+          :`<br><span class="warn-t">🚶 wyjście w trakcie dnia ${hm(b.from)}–${hm(b.to)} (${fmtDur(b.seconds)}) - dłuższe niż przerwa (${Math.round(r.break_max/60)} min), nie liczone</span>`).join('')).concat(
       dy.stray.map(t=>`❓ → <span class="e">🚪➡️</span> ${hm(t)} <span class="warn-t">brak odbicia przy wejściu - nie liczone</span>${add(r.card,dy.date,'in','08:00','dopisz wejście')}`)).join('<br>')+
       `</td><td style="white-space:nowrap"><b>${dy.seconds?fmtDur(dy.seconds):'—'}</b>${dy.overtime?'<br><span class="muted small">nadgodziny '+fmtDur(dy.overtime)+'</span>':''}</td></tr>`]);
   const absent=r.absent.map(dt=>[dt,`<tr><td><b>${esc(dt)}</b></td><td><span class="warn-t">🚫 dzień roboczy bez odbić</span>${add(r.card,dt,'in','08:00','dopisz wejście')}</td><td>—</td></tr>`]);
@@ -9265,14 +9502,18 @@ let wsData=null;
 async function loadWorkSettings(){if(!can('admin'))return;
   try{wsData=await api('/api/work/settings');const c=wsData.settings;
     $('#wsNorm').value=c.norm_min/60;$('#wsTol').value=c.late_tolerance;$('#wsPl').checked=!!c.holidays_pl;
+    $('#wsBreak').value=c.break_max;$('#wsBreakPaid').checked=!!c.break_paid;$('#wsReset').value=c.toggle_reset||'04:00';
     $('#wsDepts').innerHTML=wsData.departments.map(d=>{const v=c.depts[String(d.id)]||{};
       return `<tr data-dept="${d.id}"><td>🏷️ ${esc(d.name)}</td><td><input type="number" class="ws-norm" min="0" max="24" step="0.25" style="width:100px" value="${v.norm_min!==undefined?v.norm_min/60:''}" placeholder="${c.norm_min/60}"></td>
-        <td><input type="time" class="ws-start" value="${esc(v.start||'')}"></td></tr>`;}).join('')||'<tr><td colspan="3" class="muted">Brak działów.</td></tr>';}
+        <td><input type="time" class="ws-start" value="${esc(v.start||'')}"></td>
+        <td><input type="number" class="ws-break" min="0" max="240" style="width:90px" value="${v.break_max!==undefined?v.break_max:''}" placeholder="${c.break_max}"></td></tr>`;}).join('')||'<tr><td colspan="4" class="muted">Brak działów.</td></tr>';}
   catch(e){toast('Błąd: '+e.message,'err');}}
 async function saveWorkSettings(b){b.disabled=true;
-  const depts={};document.querySelectorAll('#wsDepts tr[data-dept]').forEach(tr=>{const n=tr.querySelector('.ws-norm').value,st=tr.querySelector('.ws-start').value;
-    const v={};if(n!=='')v.norm_min=Math.round(parseFloat(n)*60);if(st)v.start=st;if(Object.keys(v).length)depts[tr.dataset.dept]=v;});
-  try{await api('/api/work/settings',form({settings:JSON.stringify({norm_min:Math.round(parseFloat($('#wsNorm').value||'8')*60),late_tolerance:parseInt($('#wsTol').value||'0'),holidays_pl:$('#wsPl').checked,depts})}));
+  const depts={};document.querySelectorAll('#wsDepts tr[data-dept]').forEach(tr=>{const n=tr.querySelector('.ws-norm').value,st=tr.querySelector('.ws-start').value,br=tr.querySelector('.ws-break').value;
+    const v={};if(n!=='')v.norm_min=Math.round(parseFloat(n)*60);if(st)v.start=st;if(br!=='')v.break_max=parseInt(br);if(Object.keys(v).length)depts[tr.dataset.dept]=v;});
+  try{await api('/api/work/settings',form({settings:JSON.stringify({norm_min:Math.round(parseFloat($('#wsNorm').value||'8')*60),late_tolerance:parseInt($('#wsTol').value||'0'),holidays_pl:$('#wsPl').checked,
+    break_max:parseInt($('#wsBreak').value||'0'),break_paid:$('#wsBreakPaid').checked,toggle_reset:$('#wsReset').value||'04:00',depts})}));
+    if(tracking)tracking.toggle_reset=$('#wsReset').value||'04:00';
     toast('Zapisano ustawienia czasu pracy','ok');if(wtReady())loadWorktime();}
   catch(e){toast('Błąd: '+e.message,'err');}finally{b.disabled=false;}}
 async function exportWorktime(b){b.disabled=true;

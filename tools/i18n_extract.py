@@ -37,7 +37,7 @@ PY_SKIP = {"Remote Open", "Denied", "Allowed", "Door", "Disabled", "Enabled", "C
            "Telegram", "Super Card", "DENY", "Origin", "Cookie", "Host", "Operator", "Administrator"}
 PY_TECH = re.compile(r"%[YmdHMS]|\\|\(\?|Path=/|^[A-Z][\w]*(-[A-Z][\w]*)+$|^/|^name=|^\{0\}=|\bERR\b|\bIN \(|^; Secure$")
 # wyłapane przez heurystykę, a niewidoczne dla użytkownika (nagłówki HTTP, klasa CSS, końcówki id, wpis dziennika)
-IGNORE = {"Polski", "Content-Type", "Content-Disposition", "Card", "From", "To", "Enter", "deny", "os.{0}{1}", "{0} {1} {2}B {3}s"}
+IGNORE = {"Polski", "Content-Type", "('in', 'out', 'toggle')", "Content-Disposition", "Card", "From", "To", "Enter", "deny", "os.{0}{1}", "{0} {1} {2}B {3}s"}
 SQL = re.compile(r"^\s*(SELECT|INSERT|DELETE|UPDATE|CREATE|PRAGMA|ALTER|DROP|WITH|REPLACE)\b|\bFROM\s+\w+\s+(WHERE|ORDER|LEFT|JOIN)|\bCOALESCE\(|\bIF NOT EXISTS\b")
 
 

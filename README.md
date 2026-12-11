@@ -200,6 +200,27 @@ Uwagi:
 
 ## Funkcje
 
+### Nowe w 2.12.0
+
+- **Odbicia naprzemienne — czas pracy z jednego czytnika** (każdy model, np. ACB-001 z samym czytnikiem wejścia):
+  w zakładce „Drzwi” drzwi dostają tryb *🔁 odbicia naprzemiennie (początek / koniec pracy)* (`door_tracking.role =
+  'toggle'`). Pierwsze odbicie dnia to początek pracy, następne koniec, kolejne znów początek — niezależnie od tego,
+  na którym czytniku drzwi przyłożono kartę.
+  - Drugie odbicie tej samej karty w ciągu 2 minut (`TOGGLE_DEBOUNCE`) to podwójne przyłożenie — panel je pomija
+    i pokazuje w logu jako „powtórne odbicie (pominięte)”.
+  - **Nowa doba** (ustawienie „Odbicia naprzemienne: nowa doba od”, domyślnie 04:00): pierwsze odbicie po tej godzinie
+    zawsze zaczyna pracę, więc zapomniane wyjście zamyka tylko jeden dzień (❓ brak wyjścia) i nie odwraca kolejnych.
+    Zmiana nocna przez północ, ale przed tą godziną, liczy się jako jeden pobyt.
+  - Log przejść i podgląd na żywo pokazują „początek pracy” / „koniec pracy”; „kto w środku” i lista ewakuacyjna
+    liczą z tych samych pobytów co raport (osoba na przerwie jest na zewnątrz).
+  - Na ACB-001 / ACB-002 dotychczasowe pole „licz czas pobytu” jest teraz listą: *nie licz* / *czytnik wejścia
+    i wyjścia* (jak dotąd) / *odbicia naprzemiennie*. Na ACB-004 obok ról wejście / wyjście.
+- **Przerwy w czasie pracy** (każdy tryb liczenia): wyjście i powrót tego samego dnia w ciągu „najdłuższej przerwy”
+  (domyślnie 30 min, osobno per dział; 0 = wyłączone) — np. odbicia 11:30 i 12:00 na lunch — raport pokazuje jako
+  ☕ przerwę w trakcie pracy, a nie dwie osobne zmiany. Opcja „przerwa wliczana do czasu pracy” (domyślnie wyłączona)
+  dolicza ją do czasu dnia, salda i nadgodzin. Dłuższe wyjście to 🚶 „wyjście w trakcie dnia” — nieliczone.
+  Przerwy są w rozwinięciu dnia, w kolumnie nadgodzin (☕ suma), w CSV i na karcie miesięcznej do druku.
+
 ### Nowe w 2.11.0
 
 - **Interfejs w pięciu językach**: polski, angielski (English), rumuński (Română), bułgarski (Български)
@@ -470,6 +491,10 @@ Uwagi:
   `user_version` 6). Raport, „kto w środku”, lista ewakuacyjna, podgląd na żywo i log przejść biorą kierunek
   z roli drzwi (`door_roles`, `reader_sql`); raport liczy wtedy wszystkie drzwi razem. Wymaga co najmniej jednych
   drzwi wejścia i jednych wyjścia. Godzin wejścia nie ustawia się na drzwiach wyjścia (zablokowałyby wyjście).
+  **Odbicia naprzemienne (od 2.12.0, każdy model)** — rola `toggle`: kierunek odbicia ustala `work_sessions()`
+  z kolejności odbić danej osoby (wejście / wyjście na zmianę, debounce 2 min, nowa doba od `work.toggle_reset`).
+  Log, podgląd na żywo i „kto w środku” biorą kierunek z `toggle_marks()` / `_presence_toggle()` — te same reguły
+  co raport, na kopii logu + zdarzeniach na żywo bez dubli (`track_events()`).
 
 - **Zmiana numeru karty** (od 2.9.0): przycisk „🔁 Zmień kartę” w tabeli użytkowników (Pracownicy i karty).
   Strona WWW kontrolera nie zmienia numeru karty, więc panel dodaje nową kartę pod tą samą nazwą (`ACT_ID_312`),
@@ -544,6 +569,8 @@ z zaznaczoną analizą (tylko odbicia dozwolone, z kartą); powtórne wejście w
 pobyt zaliczany do dnia wejścia; wejście bez wyjścia (albo dłuższe niż 16 h — `MAX_SESSION`) i wyjście bez
 wejścia to uwagi ❓, nieliczone; dzisiejsze wejście bez wyjścia = „w środku”, liczone do chwili raportu.
 Opcja miejsca „wszystkie zaznaczone drzwi razem” pozwala wejść jednymi drzwiami i wyjść drugimi (ACB-002).
+Od 2.12.0 odstępy między pobytami jednego dnia (`day_breaks()`) to przerwy (do `work.break_max` minut, per dział
+`depts.<id>.break_max`; przy `work.break_paid` wliczane do czasu) albo wyjścia w trakcie dnia (dłuższe, nieliczone).
 
 ## Obsługiwane modele
 
