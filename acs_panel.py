@@ -76,7 +76,7 @@ from urllib.parse import urlparse, parse_qs, urlencode
 import http.client
 
 
-APP_VERSION = "2.13.0"
+APP_VERSION = "2.14.0"
 
 # Języki interfejsu. Tłumaczenia (translations.json obok programu) są kluczowane polskim tekstem;
 # {0}, {1}… w kluczu to fragment zmienny. Interfejs tłumaczy w przeglądarce (I18N_JS) teksty strony,
@@ -4657,6 +4657,40 @@ def worktime_csv(q):
     return rep, "\ufeff" + buf.getvalue()
 
 
+USER_STATE_CSV = {"ok": "aktywna", "expiring": "wygasa w ciągu 7 dni", "expired": "wygasła",
+                  "future": "jeszcze nieaktywna", "blocked": "zablokowana",
+                  "unknown": "nieznana - kanał UDP kontrolera nie odpowiada"}
+
+
+def users_csv(q):
+    """Lista pracowników z kontrolera: dział, nazwa, nr karty i ważność dostępu - te same filtry co w zakładce
+    (dział: id / "none" = bez działu, szukaj: nazwa lub nr karty). Kolejność jak w tabeli: działy alfabetycznie,
+    na końcu osoby bez działu."""
+    d = users_with_departments(_b(q, "q").strip())
+    f = _b(q, "dept")
+    ids = [x["id"] for x in d["departments"]]
+    users = [u for u in d["users"] if not f or (not u["dept_id"] if f == "none" else str(u["dept_id"]) == f)]
+    users.sort(key=lambda u: (ids.index(u["dept_id"]) if u["dept_id"] in ids else len(ids),
+                              (u["name"] or "").lower(), u["card"]))
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow([_tr(x) for x in ("Dział", "Pracownik", "Nr karty", "User ID", "Ważna od", "Ważna do", "Stan dostępu",
+                                  "Uwagi")])
+    for u in users:
+        to = u["valid_to"]
+        if u["validity"] != "unknown" and not u.get("temporary"):
+            to = _tr("bez terminu")
+        notes = []
+        b = u.get("block")
+        if b:
+            notes.append(_tr(f"zablokował {b['login']} {b['time']}") + (f" - {b['reason']}" if b.get("reason") else ""))
+        elif u["validity"] == "blocked":
+            notes.append(_tr("brak dostępu do wszystkich drzwi"))
+        w.writerow([(u["dept"] if u["dept_id"] in ids else "") or "", u["name"], u["card"], u["user_id"],
+                    u["valid_from"], to, _tr(USER_STATE_CSV.get(u["validity"], u["validity"])), "; ".join(notes)])
+    return d, len(users), "\ufeff" + buf.getvalue()
+
+
 def correction_add(card, when, reader, note):
     c = require_active()
     k = card_key(card)
@@ -6735,6 +6769,7 @@ AUDIT_POST = {
 AUDIT_GET = {
     "/api/backup/users.json": ("Pobranie kopii użytkowników", ""),
     "/api/worktime.csv": ("Eksport czasu pracy (CSV)", ""),
+    "/api/users.csv": ("Eksport listy pracowników (CSV)", ""),
     "/print/worktime": ("Wydruk ewidencji czasu pracy", ""),
     "/print/presence": ("Wydruk listy osób w budynku", ""),
     "/api/backups/file": ("Pobranie pliku kopii zapasowej", ""),
@@ -6841,7 +6876,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/auth":
             return self._json(auth_state())
         q = parse_qs(u.query)
-        files = {"/api/worktime.csv": "viewer", "/api/backup/users.json": "operator", "/print/worktime": "viewer",
+        files = {"/api/worktime.csv": "viewer", "/api/users.csv": "viewer", "/api/backup/users.json": "operator",
+                 "/print/worktime": "viewer",
                  "/print/presence": "viewer", "/api/backups/file": "admin"}
         if u.path in files:
             if self._denied(sess, files[u.path]):
@@ -6850,6 +6886,10 @@ class Handler(BaseHTTPRequestHandler):
                 if u.path == "/api/worktime.csv":
                     rep, text = worktime_csv(q)
                     ctype, name, data = "text/csv", f"czas-pracy_{rep['from']}_{rep['to']}.csv", text.encode("utf-8")
+                elif u.path == "/api/users.csv":
+                    _, _, text = users_csv(q)
+                    ctype, data = "text/csv", text.encode("utf-8")
+                    name = f"pracownicy_{datetime.date.today().isoformat()}.csv"
                 elif u.path == "/api/backup/users.json":
                     name, text = users_backup_file()
                     ctype, data = "application/json", text.encode("utf-8")
@@ -8020,6 +8060,7 @@ tr.past td{opacity:.55}
           <input type="text" id="search" style="width:100%" placeholder="Wpisz i naciśnij Enter" onkeydown="if(event.key==='Enter')loadUsers()"></label>
         <button class="btn ghost" onclick="loadUsers()">Szukaj</button>
         <button class="btn ghost" onclick="document.getElementById('search').value='';loadUsers()">Wyczyść</button>
+        <button class="btn ghost" onclick="exportUsers(this)" title="Dział, nazwa, nr karty i ważność dostępu osób z listy poniżej (z tym samym filtrem działu i wyszukiwania)">⬇️ Eksport CSV</button>
       </div>
       <div class="row" id="selBar" data-role="operator" hidden style="margin:0 0 10px;align-items:flex-end;gap:10px;flex-wrap:wrap">
         <b id="selCount" style="padding-bottom:9px"></b>
@@ -9837,14 +9878,19 @@ async function saveWorkSettings(b){b.disabled=true;
     if(tracking)tracking.toggle_reset=$('#wsReset').value||'04:00';
     toast('Zapisano ustawienia czasu pracy','ok');if(wtReady())loadWorktime();}
   catch(e){toast('Błąd: '+e.message,'err');}finally{b.disabled=false;}}
+async function downloadFile(url,fallback){
+  const r=await fetch(url);
+  if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(j.error||('HTTP '+r.status));}
+  const name=(/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition')||'')||[])[1]||fallback;
+  const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download=name;
+  document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);}
 async function exportWorktime(b){b.disabled=true;
-  try{await syncLog();
-    const r=await fetch('/api/worktime.csv?'+filterQuery('w',{place:$('#wtPlace').value}));
-    if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(j.error||('HTTP '+r.status));}
-    const name=(/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition')||'')||[])[1]||'czas-pracy.csv';
-    const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download=name;
-    document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);
-  }catch(e){toast('Błąd eksportu: '+e.message,'err');}
+  try{await syncLog();await downloadFile('/api/worktime.csv?'+filterQuery('w',{place:$('#wtPlace').value}),'czas-pracy.csv');}
+  catch(e){toast('Błąd eksportu: '+e.message,'err');}
+  finally{b.disabled=false;}}
+async function exportUsers(b){b.disabled=true;
+  try{await downloadFile('/api/users.csv?'+new URLSearchParams({q:$('#search').value.trim(),dept:$('#deptFilter').value}),'pracownicy.csv');}
+  catch(e){toast('Błąd eksportu: '+e.message,'err');}
   finally{b.disabled=false;}}
 
 // --- drzwi / config ---

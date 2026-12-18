@@ -200,6 +200,17 @@ Uwagi:
 
 ## Funkcje
 
+### Nowe w 2.14.0
+
+- **Eksport listy pracowników do CSV** (zakładka „Pracownicy i karty” → „Użytkownicy” → „⬇️ Eksport CSV”), na wzór
+  eksportu czasu pracy: kolumny *Dział*, *Pracownik*, *Nr karty*, *User ID*, *Ważna od*, *Ważna do*, *Stan dostępu*
+  (aktywna / wygasa w ciągu 7 dni / wygasła / jeszcze nieaktywna / zablokowana) i *Uwagi* (kto i kiedy zablokował
+  kartę, z powodem). Plik obejmuje osoby z tabeli — z tym samym filtrem działu i wyszukiwania — w tej samej
+  kolejności: działy alfabetycznie, na końcu osoby bez działu. Karty z fabryczną datą 31.12.2029 mają w „Ważna do”
+  wpis „bez terminu”. Daty ważności panel czyta z kontrolera kanałem UDP 60000; gdy kanał nie odpowiada, kolumny dat
+  są puste, a stan dostępu to „nieznana”. Plik `pracownicy_RRRR-MM-DD.csv` (średnik, UTF-8 z BOM — otwiera się
+  wprost w Excelu) w języku panelu; pobranie trafia do dziennika działań. Wystarczy rola „podgląd”.
+
 ### Nowe w 2.13.0
 
 - **Kody wyjść z szyfratora** (zakładka „Hasła i Super Card”, karta „Kody wyjść z szyfratora”): pracownik wpisuje

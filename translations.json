@@ -1699,7 +1699,17 @@
   "{0} - wliczone do czasu pracy": "{0} - counted as working time",
   "{0} - nie wliczone": "{0} - not counted",
   "kod {0}": "code {0}",
-  "Lekarz": "Doctor"
+  "Lekarz": "Doctor",
+  "Dział, nazwa, nr karty i ważność dostępu osób z listy poniżej (z tym samym filtrem działu i wyszukiwania)": "Department, name, card no. and access validity of the people in the list below (with the same department filter and search)",
+  "aktywna": "active",
+  "wygasa w ciągu 7 dni": "expires within 7 days",
+  "jeszcze nieaktywna": "not yet active",
+  "zablokowana": "blocked",
+  "nieznana - kanał UDP kontrolera nie odpowiada": "unknown - the controller's UDP channel is not responding",
+  "Eksport listy pracowników (CSV)": "Employee list export (CSV)",
+  "Ważna od": "Valid from",
+  "Ważna do": "Valid to",
+  "Stan dostępu": "Access status"
  },
  "ro": {
   "(automatyczna)": "(automată)",
@@ -3400,7 +3410,17 @@
   "{0} - wliczone do czasu pracy": "{0} - inclus în timpul de lucru",
   "{0} - nie wliczone": "{0} - neinclus",
   "kod {0}": "cod {0}",
-  "Lekarz": "Medic"
+  "Lekarz": "Medic",
+  "Dział, nazwa, nr karty i ważność dostępu osób z listy poniżej (z tym samym filtrem działu i wyszukiwania)": "Departamentul, numele, nr. cardului și valabilitatea accesului persoanelor din lista de mai jos (cu același filtru de departament și căutare)",
+  "aktywna": "activ",
+  "wygasa w ciągu 7 dni": "expiră în 7 zile",
+  "jeszcze nieaktywna": "încă inactiv",
+  "zablokowana": "blocat",
+  "nieznana - kanał UDP kontrolera nie odpowiada": "necunoscută - canalul UDP al controlerului nu răspunde",
+  "Eksport listy pracowników (CSV)": "Export listă angajați (CSV)",
+  "Ważna od": "Valabil de la",
+  "Ważna do": "Valabil până la",
+  "Stan dostępu": "Starea accesului"
  },
  "bg": {
   "(automatyczna)": "(автоматично)",
@@ -5101,7 +5121,17 @@
   "{0} - wliczone do czasu pracy": "{0} - включено в работното време",
   "{0} - nie wliczone": "{0} - не е включено",
   "kod {0}": "код {0}",
-  "Lekarz": "Лекар"
+  "Lekarz": "Лекар",
+  "Dział, nazwa, nr karty i ważność dostępu osób z listy poniżej (z tym samym filtrem działu i wyszukiwania)": "Отдел, име, № на карта и валидност на достъпа на хората от списъка по-долу (със същия филтър по отдел и търсене)",
+  "aktywna": "активна",
+  "wygasa w ciągu 7 dni": "изтича до 7 дни",
+  "jeszcze nieaktywna": "все още неактивна",
+  "zablokowana": "блокирана",
+  "nieznana - kanał UDP kontrolera nie odpowiada": "неизвестна - UDP каналът на контролера не отговаря",
+  "Eksport listy pracowników (CSV)": "Експорт на списъка със служители (CSV)",
+  "Ważna od": "Валидна от",
+  "Ważna do": "Валидна до",
+  "Stan dostępu": "Състояние на достъпа"
  },
  "hu": {
   "(automatyczna)": "(automatikus)",
@@ -6802,6 +6832,16 @@
   "{0} - wliczone do czasu pracy": "{0} – beszámítva a munkaidőbe",
   "{0} - nie wliczone": "{0} – nem számít bele",
   "kod {0}": "{0} kód",
-  "Lekarz": "Orvos"
+  "Lekarz": "Orvos",
+  "Dział, nazwa, nr karty i ważność dostępu osób z listy poniżej (z tym samym filtrem działu i wyszukiwania)": "Az alábbi lista személyeinek részlege, neve, kártyaszáma és hozzáférésének érvényessége (ugyanazzal a részlegszűrővel és kereséssel)",
+  "aktywna": "aktív",
+  "wygasa w ciągu 7 dni": "7 napon belül lejár",
+  "jeszcze nieaktywna": "még nem aktív",
+  "zablokowana": "letiltva",
+  "nieznana - kanał UDP kontrolera nie odpowiada": "ismeretlen - a vezérlő UDP-csatornája nem válaszol",
+  "Eksport listy pracowników (CSV)": "Dolgozói lista exportálása (CSV)",
+  "Ważna od": "Érvényes ettől",
+  "Ważna do": "Érvényes eddig",
+  "Stan dostępu": "Hozzáférés állapota"
  }
 }

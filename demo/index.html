@@ -278,7 +278,7 @@ tr.past td{opacity:.55}
 </style></head><body class="locked">
 <div id="authView" class="authview">
   <div class="authbox">
-    <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.13.0</span></div></div>
+    <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.14.0</span></div></div>
     <label class="fld langfld"><span class="lbl" data-noi18n>🌐 Język · Language</span><select class="langsel" data-noi18n onchange="setLanguage(this.value)"></select></label>
     <form id="loginForm" onsubmit="doLogin(event)" hidden>
       <h1>Zaloguj się</h1><p class="muted small" style="margin:0 0 14px">Konto panelu nadaje administrator panelu.</p>
@@ -308,7 +308,7 @@ tr.past td{opacity:.55}
   </div>
 </div>
 <header>
-  <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.13.0<span class="pill unv" id="modeBadge" hidden title="Panel uruchamiany doraźnie - funkcje wymagające stałego połączenia są wyłączone" style="margin-left:6px">tryb offline</span></span></div></div>
+  <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.14.0<span class="pill unv" id="modeBadge" hidden title="Panel uruchamiany doraźnie - funkcje wymagające stałego połączenia są wyłączone" style="margin-left:6px">tryb offline</span></span></div></div>
   <div class="conn" id="conn">
     <span class="dot" id="dot"></span>
     <div class="cinfo">
@@ -561,6 +561,7 @@ tr.past td{opacity:.55}
           <input type="text" id="search" style="width:100%" placeholder="Wpisz i naciśnij Enter" onkeydown="if(event.key==='Enter')loadUsers()"></label>
         <button class="btn ghost" onclick="loadUsers()">Szukaj</button>
         <button class="btn ghost" onclick="document.getElementById('search').value='';loadUsers()">Wyczyść</button>
+        <button class="btn ghost" onclick="exportUsers(this)" title="Dział, nazwa, nr karty i ważność dostępu osób z listy poniżej (z tym samym filtrem działu i wyszukiwania)">⬇️ Eksport CSV</button>
       </div>
       <div class="row" id="selBar" data-role="operator" hidden style="margin:0 0 10px;align-items:flex-end;gap:10px;flex-wrap:wrap">
         <b id="selCount" style="padding-bottom:9px"></b>
@@ -2380,14 +2381,19 @@ async function saveWorkSettings(b){b.disabled=true;
     if(tracking)tracking.toggle_reset=$('#wsReset').value||'04:00';
     toast('Zapisano ustawienia czasu pracy','ok');if(wtReady())loadWorktime();}
   catch(e){toast('Błąd: '+e.message,'err');}finally{b.disabled=false;}}
+async function downloadFile(url,fallback){
+  const r=await fetch(url);
+  if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(j.error||('HTTP '+r.status));}
+  const name=(/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition')||'')||[])[1]||fallback;
+  const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download=name;
+  document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);}
 async function exportWorktime(b){b.disabled=true;
-  try{await syncLog();
-    const r=await fetch('/api/worktime.csv?'+filterQuery('w',{place:$('#wtPlace').value}));
-    if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(j.error||('HTTP '+r.status));}
-    const name=(/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition')||'')||[])[1]||'czas-pracy.csv';
-    const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download=name;
-    document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);
-  }catch(e){toast('Błąd eksportu: '+e.message,'err');}
+  try{await syncLog();await downloadFile('/api/worktime.csv?'+filterQuery('w',{place:$('#wtPlace').value}),'czas-pracy.csv');}
+  catch(e){toast('Błąd eksportu: '+e.message,'err');}
+  finally{b.disabled=false;}}
+async function exportUsers(b){b.disabled=true;
+  try{await downloadFile('/api/users.csv?'+new URLSearchParams({q:$('#search').value.trim(),dept:$('#deptFilter').value}),'pracownicy.csv');}
+  catch(e){toast('Błąd eksportu: '+e.message,'err');}
   finally{b.disabled=false;}}
 
 // --- drzwi / config ---
