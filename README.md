@@ -210,6 +210,7 @@ Uwagi:
   wpis „bez terminu”. Daty ważności panel czyta z kontrolera kanałem UDP 60000; gdy kanał nie odpowiada, kolumny dat
   są puste, a stan dostępu to „nieznana”. Plik `pracownicy_RRRR-MM-DD.csv` (średnik, UTF-8 z BOM — otwiera się
   wprost w Excelu) w języku panelu; pobranie trafia do dziennika działań. Wystarczy rola „podgląd”.
+  Przykładowy plik z fikcyjnych danych demo: [docs/przyklad-lista-pracownikow.csv](docs/przyklad-lista-pracownikow.csv).
 
 ### Nowe w 2.13.0
 

@@ -1,0 +1,15 @@
+﻿Dział;Pracownik;Nr karty;User ID;Ważna od;Ważna do;Stan dostępu;Uwagi
+Biuro;Anna Kowalska;2998500;1;2025-03-01;bez terminu;aktywna;
+Biuro;Katarzyna Wiśniewska;9430815;3;2025-03-01;bez terminu;aktywna;
+Biuro;Piotr Nowak;6360060;2;2025-03-01;bez terminu;aktywna;
+Magazyn;Agnieszka Lewandowska;15428415;6;2025-03-01;bez terminu;aktywna;
+Magazyn;Marek Kamiński;11858183;5;2025-03-01;bez terminu;aktywna;
+Magazyn;Tomasz Wójcik;9586960;4;2025-03-01;bez terminu;aktywna;
+Produkcja;Joanna Woźniak;4746093;9;2025-03-01;bez terminu;aktywna;
+Produkcja;Krzysztof Dąbrowski;11083621;10;2025-03-01;bez terminu;zablokowana;zablokował admin 2026-12-15 10:12:00 - zgubiona karta
+Produkcja;Michał Szymański;15833068;8;2025-03-01;bez terminu;aktywna;
+Produkcja;Paweł Zieliński;2721960;7;2025-03-01;bez terminu;aktywna;
+Serwis;Jakub Jankowski;10337510;12;2025-03-01;bez terminu;aktywna;
+Serwis;Magdalena Kozłowska;11426773;11;2025-03-01;bez terminu;aktywna;
+;Ewa Mazur;8056747;13;2025-03-01;2026-12-23;wygasa w ciągu 7 dni;
+;Gość - recepcja;14142824;14;2025-03-01;2026-12-06;wygasła;
