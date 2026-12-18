@@ -76,7 +76,7 @@ from urllib.parse import urlparse, parse_qs, urlencode
 import http.client
 
 
-APP_VERSION = "2.15.0"
+APP_VERSION = "2.15.1"
 
 # Języki interfejsu. Tłumaczenia (translations.json obok programu) są kluczowane polskim tekstem;
 # {0}, {1}… w kluczu to fragment zmienny. Interfejs tłumaczy w przeglądarce (I18N_JS) teksty strony,

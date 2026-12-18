@@ -200,6 +200,11 @@ Uwagi:
 
 ## Funkcje
 
+### Nowe w 2.15.1
+
+- Poprawka wyglądu karty „Import pracowników z pliku Excel”: przyciski „Wybierz plik...”, „Wzór pliku (Excel)” i wybór
+  działu stoją w jednym równym pasku (jak filtry w karcie „Użytkownicy”); na telefonie układają się jeden pod drugim.
+
 ### Nowe w 2.15.0
 
 - **Import pracowników z pliku Excel** (zakładka „Pracownicy i karty” → „Import pracowników z pliku Excel”) — dla
