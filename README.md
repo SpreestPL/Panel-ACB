@@ -200,6 +200,12 @@ Uwagi:
 
 ## Funkcje
 
+### Nowe w 2.12.1
+
+- **Skan sieci znajduje ACB-001 z chińskim interfejsem „门禁专家”** (firmware V6.62.51215, strona w wersji na telefon).
+  Wcześniej skan go pomijał, bo znał tylko tytuły „Web Controller” i „网络门禁”. Ten sam tytuł panel rozpoznaje teraz
+  przy wykrywaniu chińskiego interfejsu i przełączaniu języka urządzenia.
+
 ### Nowe w 2.12.0
 
 - **Odbicia naprzemienne — czas pracy z jednego czytnika** (każdy model, np. ACB-001 z samym czytnikiem wejścia):

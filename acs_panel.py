@@ -76,7 +76,7 @@ from urllib.parse import urlparse, parse_qs, urlencode
 import http.client
 
 
-APP_VERSION = "2.12.0"
+APP_VERSION = "2.12.1"
 
 # Języki interfejsu. Tłumaczenia (translations.json obok programu) są kluczowane polskim tekstem;
 # {0}, {1}… w kluczu to fragment zmienny. Interfejs tłumaczy w przeglądarce (I18N_JS) teksty strony,
@@ -217,8 +217,10 @@ MODELS = {
 # Interfejs urządzenia bywa po angielsku albo po chińsku (ustawienie [Language]).
 # Nazwy pól i przycisków (ACT_ID_*, E<xx>, S<xx>, PWD<n>...) są w obu wersjach te same,
 # różnią się tylko teksty - panel opiera się na nazwach pól, a teksty rozpoznaje w obu językach.
-# ACB-002 (nr 200000002, V6.62.51215) pracuje fabrycznie po chińsku.
-LOGIN_MARKERS = ("Web Controller", "网络门禁")
+# ACB-002 (nr 200000002, V6.62.51215) pracuje fabrycznie po chińsku. Chiński tytuł strony bywa różny:
+# "网络门禁" (ACB-002/004) albo "门禁专家" (ACB-001 V6.62.51215, strona w wersji XHTML Mobile).
+ZH_MARKERS = ("网络门禁", "门禁专家")
+LOGIN_MARKERS = ("Web Controller",) + ZH_MARKERS
 ZH_TEXT = [                     # tłumaczenie wartości wyświetlanych przez chiński interfejs
     ("远程开门", "Remote Open"), ("禁止", "Denied"), ("允许", "Allowed"),
     ("进门", "IN"), ("出门", "OUT"), ("号门", " Door"),
@@ -947,7 +949,7 @@ class AcbController:
             "gateway": lbl("gateway"),
             "manager": by_btn.get("E13", ""),
             "language": zh_to_en(by_btn.get("E17", "")) or "English",
-            "ui_chinese": "网络门禁" in h,
+            "ui_chinese": any(m in h for m in ZH_MARKERS),
             "doors_list": doors,
         }
 
@@ -1407,7 +1409,7 @@ class AcbController:
                 self._post(s, "ACT_ID_21", {"s5": "Configure"})
                 raise ControllerError("Kontroler nie otworzył formularza języka")
             h = self._post(s, "ACT_ID_355", {"20": "1" if chinese else "2", "S17": "Save"})
-            if ("网络门禁" in h) != chinese:
+            if any(m in h for m in ZH_MARKERS) != chinese:
                 raise ControllerError("Kontroler nie zmienił języka")
             return {"ok": True, "msg": "Zmieniono język na " + ("chiński" if chinese else "angielski")}
 
@@ -1733,7 +1735,7 @@ def _probe_locked(ip, user, pwd):
             if not isinstance(e.__cause__, TimeoutError):
                 break                       # host odrzuca połączenie / nieosiągalny
             time.sleep(0.1)                 # możliwy zgubiony pakiet SYN - ponów
-    # strona logowania: tytuł "Web Controller" (EN) albo "网络门禁" (ZH, np. fabryczny ACB-002)
+    # strona logowania: tytuł "Web Controller" (EN) albo chiński z ZH_MARKERS (np. fabryczny ACB-002, ACB-001)
     if r is None or "ACT_ID_1" not in r.text or not any(m in r.text for m in LOGIN_MARKERS):
         g.close()                           # nie kontroler - nie trzymamy połączenia
         return None

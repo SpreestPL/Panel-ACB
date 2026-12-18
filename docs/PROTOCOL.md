@@ -69,7 +69,7 @@ Urządzenie może pracować po angielsku albo po chińsku (`[Language]`, fabrycz
 
 | Element | EN | ZH |
 |---|---|---|
-| Tytuł strony logowania | `Web Controller` | `网络门禁` |
+| Tytuł strony logowania | `Web Controller` | `网络门禁` (ACB-002/004) albo `门禁专家` (ACB-001 V6.62.51215, strona XHTML Mobile) |
 | Etykiety Configure | `Device NO`, `Driver Version`, `Users Total`, `Door Status`, `Subnet mask`, `Gateway` | `设备号`, `当前驱动版本`, `用户数`, `门状态`, `掩码`, `网关` |
 | Licznik użytkowników | `Total Users: N` | `总人数: N` |
 | Stronicowanie logu | `Page x Of y Page` | `第 x 页/共 y 页` |
@@ -97,7 +97,7 @@ inaczej pulpit pokazywał go w „Teraz w środku”, a czas pracy liczył jako 
 
 **Przełączanie języka** (formularz `E17`, radio `20`: `1`=Chinese, `2`=English, zapis `S17`)
 działa od razu, bez restartu; odpowiedź na zapis to strona Configure już w nowym języku.
-Rozpoznanie języka: tytuł `网络门禁` na dowolnej stronie. Panel przy połączeniu
+Rozpoznanie języka: chiński tytuł (`网络门禁` albo `门禁专家`, `ZH_MARKERS`) na dowolnej stronie. Panel przy połączeniu
 (`connect`, także z listy zapisanych) przełącza chiński interfejs na angielski
 (wyłączenie: `ACS_FORCE_ENGLISH=0`). Skan sieci niczego na urządzeniach nie zmienia.
 
@@ -321,7 +321,8 @@ na nowy adres (test: .123 → .124 → .123, oba kroki OK).
    — kontroler może być ustawiony na dowolnym adresie.
 3. Dla każdego adresu: sprawdzenie portu 80 z **ponawianiem** (kontroler
    jednowątkowy gubi pojedyncze pakiety SYN pod obciążeniem skanu).
-4. Potwierdzenie „to kontroler": `GET /` zawiera `Web Controller` oraz `ACT_ID_1`.
+4. Potwierdzenie „to kontroler": `GET /` zawiera `ACT_ID_1` oraz tytuł `Web Controller`, `网络门禁` albo `门禁专家`
+   (`LOGIN_MARKERS`; do 2.12.0 skan pomijał ACB-001 z tytułem `门禁专家`).
 5. Rozpoznanie modelu: logowanie (podane dane, w razie niepowodzenia fabryczne
    `admin/admin`, `abc/654321`) → liczba drzwi → model.
 
