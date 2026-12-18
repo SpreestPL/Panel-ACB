@@ -8670,7 +8670,7 @@ tr.past td{opacity:.55}
       <p class="lead" style="margin:0">Plik <b>Excel (.xlsx)</b> albo <b>CSV</b> z jedną osobą w wierszu: <b>numer karty</b>
         i <b>imię i nazwisko</b>, a jeśli są - <b>dział</b> i daty <b>ważna od / ważna do</b>. Panel sam rozpozna kolumny po
         nagłówkach i przed zapisem pokaże, co zrobi z każdą osobą.</p>
-      <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap;align-items:flex-end">
+      <div class="toolbar" style="margin:12px 0 0">
         <button class="btn" id="impPick" onclick="$('#impFile').click()">📄 Wybierz plik...</button>
         <input type="file" id="impFile" accept=".xlsx,.xlsm,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" hidden onchange="impPick(this)">
         <button class="btn ghost" onclick="impTemplate(this)">⬇️ Wzór pliku (Excel)</button>
