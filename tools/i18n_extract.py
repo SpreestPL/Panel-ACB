@@ -38,7 +38,16 @@ PY_SKIP = {"Remote Open", "Denied", "Allowed", "Door", "Disabled", "Enabled", "C
 PY_TECH = re.compile(r"%[YmdHMS]|\\|\(\?|Path=/|^[A-Z][\w]*(-[A-Z][\w]*)+$|^/|^name=|^\{0\}=|\bERR\b|\bIN \(|^; Secure$")
 # wyłapane przez heurystykę, a niewidoczne dla użytkownika (nagłówki HTTP, klasa CSS, końcówki id, wpis dziennika)
 IGNORE = {"Polski", "Content-Type", "('in', 'out', 'toggle')", "Content-Disposition", "Card", "From", "To", "Enter", "deny", "os.{0}{1}", "{0} {1} {2}B {3}s",
-          "status LIKE 'Super Password%'"}
+          "status LIKE 'Super Password%'",
+          # import z pliku: synonimy nagłówków (porównywane bez polskich liter), wzorce, XML arkusza
+          "nr karty", "numer karty", "nr karty rfid", "numer breloka", "nr identyfikatora", "card no", "imie i nazwisko",
+          "nazwisko i imie", "osoba", "nazwa uzytkownika", "full name", "user name", "imie", "imiona", "first name",
+          "given name", "nazwisko", "last name", "family name", "wazna od", "wazne od", "waznosc od", "data od", "od dnia",
+          "data rozpoczecia", "valid from", "start date", "wazna do", "wazne do", "waznosc do", "data do", "do dnia",
+          "data waznosci", "termin waznosci", "valid to", "valid until", "expiry date", "end date", "bezterminowa",
+          "no expiry", "no department", "wazn|valid|wygas|expir", "kart|card|rfid|brelok|identyfikator",
+          "dzial|depart|wydzial", 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', "Relationship",
+          "Target", "Id", "Arkusz{0}"}
 SQL = re.compile(r"^\s*(SELECT|INSERT|DELETE|UPDATE|CREATE|PRAGMA|ALTER|DROP|WITH|REPLACE)\b|\bFROM\s+\w+\s+(WHERE|ORDER|LEFT|JOIN)|\bCOALESCE\(|\bIF NOT EXISTS\b")
 
 

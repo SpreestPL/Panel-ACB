@@ -76,7 +76,7 @@ from urllib.parse import urlparse, parse_qs, urlencode
 import http.client
 
 
-APP_VERSION = "2.14.0"
+APP_VERSION = "2.15.0"
 
 # Języki interfejsu. Tłumaczenia (translations.json obok programu) są kluczowane polskim tekstem;
 # {0}, {1}… w kluczu to fragment zmienny. Interfejs tłumaczy w przeglądarce (I18N_JS) teksty strony,
@@ -3476,8 +3476,37 @@ def bulk_add_preview(raw):
     return {"ok": True, "rows": rows, "departments": departments(), "counts": _bulk_counts(rows)}
 
 
-def _bulk_run(c, rows, dept, valid_to, st):
+def _rename_card_on(c, card, name):
+    """Nowa nazwa karty, która już jest w kontrolerze (strona WWW). Formularz WWW potrafi nadpisać daty
+    ważności - panel przywraca je jak przy „Edytuj / dostęp”."""
+    k = card_key(card)
+    before = None
+    with contextlib.suppress(ControllerError, OSError):
+        before = c.udp().privilege(k)
+    u = next((u for u in c.users(k)["users"] if card_key(u["card"]) == k), None)
+    if u is None:
+        raise ControllerError("nie znaleziono karty na liście użytkowników kontrolera")
+    c.edit_user(u["user_id"], name, None, k)
+    if before is not None:
+        after = c.udp().privilege(k)
+        if after is not None and (after["from"], after["to"]) != (before["from"], before["to"]):
+            after.update({"from": before["from"], "to": before["to"]})
+            c.udp().write_privilege(after)
+
+
+def _cards_run(c, rows, st, new_depts=()):
+    """Dodawanie kart w tle - wspólne dla wklejonej listy i importu z pliku. Wiersz: card, name,
+    status (new - dodać, present - już jest), dept_id albo dept (nazwa; brak = dział bez zmian),
+    dates + valid_from/valid_to (zapisać ważność), rename (present - zmienić nazwę w kontrolerze)."""
+    for k in ("renamed", "dated", "depts_created"):
+        st.setdefault(k, 0)
     try:
+        if new_depts:
+            with db() as con:
+                for name in new_depts:
+                    if _dept_id(con, name) is None:
+                        con.execute("INSERT INTO departments(name) VALUES (?)", (name,))
+                        st["depts_created"] += 1
         for r in rows:
             if not is_connected(c):
                 raise ControllerError("przerwano - rozłączono z kontrolerem")
@@ -3492,16 +3521,29 @@ def _bulk_run(c, rows, dept, valid_to, st):
                     st["failed"].append({"card": r["card"], "name": r["name"], "error": str(e)})
                     st["done"] += 1
                     continue
-                if valid_to:
-                    try:
-                        card_validity_on(c, r["card"], "", valid_to)
-                    except (ControllerError, OSError) as e:
-                        st["failed"].append({"card": r["card"], "name": r["name"],
-                                             "error": f"dodana, ale bez daty ważności ({e})"})
+            elif r.get("rename"):
+                try:
+                    _rename_card_on(c, r["card"], r["name"])
+                    st["renamed"] += 1
+                except DeviceError:
+                    raise
+                except (ControllerError, OSError) as e:
+                    st["failed"].append({"card": r["card"], "name": r["name"], "error": f"nazwa bez zmian ({e})"})
+            if r.get("dates"):
+                try:
+                    card_validity_on(c, r["card"], r.get("valid_from", ""), r.get("valid_to", ""))
+                    st["dated"] += 1
+                except (ControllerError, OSError) as e:
+                    st["failed"].append({"card": r["card"], "name": r["name"],
+                                         "error": f"dodana, ale bez daty ważności ({e})" if r["status"] == "new"
+                                         else f"ważność bez zmian ({e})"})
             with db() as con:
                 con.execute("INSERT INTO people(card, name) VALUES (?, ?) ON CONFLICT(card) DO UPDATE SET "
                             "name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE people.name END",
                             (r["card"], r["name"]))
+                dept = r.get("dept_id")
+                if dept is None and r.get("dept"):
+                    dept = _dept_id(con, r["dept"])
                 if dept is not None:
                     con.execute("UPDATE people SET dept_id = ? WHERE card = ?", (dept, r["card"]))
                     st["assigned"] += 1
@@ -3539,16 +3581,26 @@ def bulk_add_start(raw, dept_id, valid_to):
     rows = [r for r in _bulk_parse(raw, controller_cards(c, names=False)) if r["status"] in ("new", "present")]
     if not rows:
         raise ControllerError("Nie ma czego dodać - w liście nie ma ani jednego poprawnego numeru karty")
+    for r in rows:
+        r.update(dept_id=dept, dates=bool(valid_to) and r["status"] == "new", valid_to=valid_to)
     with _BULK_LOCK:
-        st = _BULK.get(ctrl_key(c))
-        if st and st["running"]:
-            raise ControllerError("Dodawanie listy kart już trwa")
+        _cards_busy(c)
         st = _BULK[ctrl_key(c)] = {
-            "running": True, "total": len(rows), "done": 0, "added": 0, "assigned": 0, "current": "",
+            "kind": "bulk", "running": True, "total": len(rows), "done": 0, "added": 0, "assigned": 0, "current": "",
             "failed": [], "dept": _dept_name_by_id(dept), "valid_to": valid_to,
             "stopped": "", "warning": "", "finished": None}
-        threading.Thread(target=_bulk_run, args=(c, rows, dept, valid_to, st), daemon=True).start()
+        threading.Thread(target=_cards_run, args=(c, rows, st), daemon=True).start()
     return bulk_add_state()
+
+
+def _cards_busy(c):
+    """Lista i import z pliku dodają karty tym samym kontrolerem - naraz tylko jedno (wołać pod _BULK_LOCK)."""
+    st = _BULK.get(ctrl_key(c))
+    if st and st["running"]:
+        raise ControllerError("Import z pliku już trwa" if st.get("kind") == "import" else "Dodawanie listy kart już trwa")
+    with _RESTORE_LOCK:
+        if (_RESTORE.get(ctrl_key(c)) or {}).get("running"):
+            raise ControllerError("Trwa przywracanie z kopii - poczekaj, aż się skończy")
 
 
 def _dept_name_by_id(dept):
@@ -3557,6 +3609,556 @@ def _dept_name_by_id(dept):
     with db() as con:
         r = con.execute("SELECT name FROM departments WHERE id = ?", (dept,)).fetchone()
     return r[0] if r else ""
+
+
+# -- import pracowników z pliku (Excel .xlsx / CSV) --
+# Klient przechodzi z innego systemu i ma spis pracowników w arkuszu: numer karty, nazwisko, dział, ważność.
+# Panel czyta plik sam (zipfile + XML, bez dodatkowych bibliotek - paczki klientów zostają lekkie), rozpoznaje
+# kolumny po nagłówkach (także nagłówki eksportu CSV panelu we wszystkich językach), pokazuje podgląd
+# i dodaje karty w tle tym samym przebiegiem co wklejona lista (`_cards_run`).
+IMPORT_MAX = 2000               # wierszy w jednym pliku
+IMPORT_FIELDS = ("card", "name", "first", "last", "dept", "from", "to")
+_XLSX_DATE_FMTS = set(range(14, 23)) | set(range(27, 37)) | set(range(45, 48)) | set(range(50, 59))
+
+
+def _imp_norm(s):
+    s = unicodedata.normalize("NFKD", str(s or "").replace("ł", "l").replace("Ł", "L"))
+    s = "".join(ch for ch in s if not unicodedata.combining(ch)).lower()
+    return " ".join(re.findall(r"\w+", s))
+
+
+def _xml_local(tag):
+    return tag.rsplit("}", 1)[-1]
+
+
+def _xlsx_xml(z, name):
+    import xml.etree.ElementTree as ET
+    info = z.getinfo(name)
+    if info.file_size > 40 * 1024 * 1024:
+        raise ControllerError("Arkusz jest za duży - zostaw w pliku tylko listę pracowników")
+    data = z.read(info)
+    if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+        raise ControllerError("Plik Excel ma nieobsługiwaną budowę - zapisz go ponownie jako .xlsx albo CSV")
+    return ET.fromstring(data)
+
+
+def _xlsx_read(data, sheet=None):
+    """Plik .xlsx -> (nazwy arkuszy, numer wybranego arkusza, wiersze jako listy tekstów). Daty z komórek
+    sformatowanych jak data -> RRRR-MM-DD; liczby całkowite bez „.0”."""
+    import zipfile
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+        names = set(z.namelist())
+    except zipfile.BadZipFile:
+        raise ControllerError("Plik jest uszkodzony albo to nie jest plik Excel (.xlsx)")
+    if "xl/workbook.xml" not in names:
+        if "content.xml" in names:
+            raise ControllerError("To plik OpenDocument (.ods) - zapisz go w arkuszu jako .xlsx albo CSV")
+        raise ControllerError("To nie jest plik Excel (.xlsx)")
+    wb = _xlsx_xml(z, "xl/workbook.xml")
+    base = datetime.date(1904, 1, 1) if any(
+        _xml_local(e.tag) == "workbookPr" and e.get("date1904") in ("1", "true") for e in wb.iter()) else datetime.date(1899, 12, 30)
+    rels = {}
+    if "xl/_rels/workbook.xml.rels" in names:
+        for e in _xlsx_xml(z, "xl/_rels/workbook.xml.rels").iter():
+            if _xml_local(e.tag) == "Relationship":
+                t = e.get("Target", "")
+                rels[e.get("Id")] = t.lstrip("/") if t.startswith("/") else "xl/" + t.replace("./", "")
+    sheets = []
+    for e in wb.iter():
+        if _xml_local(e.tag) == "sheet":
+            rid = next((v for k, v in e.attrib.items() if k.endswith("}id")), "")
+            sheets.append((e.get("name") or f"Arkusz{len(sheets) + 1}", rels.get(rid, "")))
+    if not sheets:
+        raise ControllerError("W pliku Excel nie ma arkuszy")
+    idx = int(sheet) if str(sheet or "").isdigit() and int(sheet) < len(sheets) else 0
+    path = sheets[idx][1]
+    if path not in names:
+        raise ControllerError(f"Nie odczytano arkusza „{sheets[idx][0]}”")
+    shared = []
+    if "xl/sharedStrings.xml" in names:
+        for si in _xlsx_xml(z, "xl/sharedStrings.xml"):
+            parts = []
+            for ch in si:
+                if _xml_local(ch.tag) == "t":
+                    parts.append(ch.text or "")
+                elif _xml_local(ch.tag) == "r":
+                    parts += [t.text or "" for t in ch if _xml_local(t.tag) == "t"]
+            shared.append("".join(parts))
+    date_styles = set()
+    if "xl/styles.xml" in names:
+        st = _xlsx_xml(z, "xl/styles.xml")
+        custom = {}
+        for e in st.iter():
+            if _xml_local(e.tag) == "numFmt":
+                code = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", e.get("formatCode", "")).lower()
+                custom[int(e.get("numFmtId", "0"))] = bool(re.search(r"[dmy]", code)) and "general" not in code
+        xfs = next((e for e in st.iter() if _xml_local(e.tag) == "cellXfs"), None)
+        for i, xf in enumerate(xfs if xfs is not None else []):
+            fid = int(xf.get("numFmtId", "0"))
+            if fid in _XLSX_DATE_FMTS or custom.get(fid):
+                date_styles.add(i)
+    rows = []
+    for row in _xlsx_xml(z, path).iter():
+        if _xml_local(row.tag) != "row":
+            continue
+        n = int(row.get("r") or len(rows) + 1)
+        if n > IMPORT_MAX + 50:
+            raise ControllerError(f"Arkusz ma ponad {IMPORT_MAX} wierszy - podziel plik na części")
+        while len(rows) < n - 1:
+            rows.append([])
+        cells = []
+        for c in row:
+            if _xml_local(c.tag) != "c":
+                continue
+            ref = re.match(r"([A-Z]+)", c.get("r") or "")
+            col = 0
+            if ref:
+                for ch in ref.group(1):
+                    col = col * 26 + ord(ch) - 64
+                col -= 1
+            else:
+                col = len(cells)
+            if col > 60:
+                continue
+            t = c.get("t", "n")
+            v = next((x.text or "" for x in c if _xml_local(x.tag) == "v"), "")
+            if t == "s":
+                v = shared[int(v)] if v.isdigit() and int(v) < len(shared) else ""
+            elif t == "inlineStr":
+                v = "".join(x.text or "" for x in c.iter() if _xml_local(x.tag) == "t")
+            elif t == "e":
+                v = ""
+            elif t == "d":
+                v = v[:10]
+            elif t in ("n", "") and v:
+                try:
+                    f = float(v)
+                except ValueError:
+                    f = None
+                if f is not None and int(c.get("s") or 0) in date_styles and 0 < f < 2958466:
+                    v = (base + datetime.timedelta(days=int(f))).isoformat()
+                elif f is not None and f.is_integer() and abs(f) < 1e15:
+                    v = str(int(f))
+            while len(cells) < col:
+                cells.append("")
+            cells.append(v.strip())
+        rows.append(cells)
+    return [name for name, _ in sheets], idx, rows
+
+
+def _csv_read(data):
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        text = data.decode("utf-16")            # Excel: „Tekst Unicode” (tabulatory)
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("cp1250", "replace")   # CSV z polskiego Excela
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if len(lines) > IMPORT_MAX + 50:
+        raise ControllerError(f"Plik ma ponad {IMPORT_MAX} wierszy - podziel go na części")
+    sample = "\n".join(lines[:30])
+    delim = max(";\t,|", key=sample.count)
+    if not sample.count(delim):
+        return [list(_bulk_split(ln)) for ln in lines]      # jedna kolumna: „123456 Jan Kowalski”
+    return [[x.strip() for x in r] if len(r) > 1 else list(_bulk_split(r[0] if r else ""))
+            for r in csv.reader(lines, delimiter=delim)]
+
+
+def _table_read(data, sheet=None):
+    if data[:4] == b"PK\x03\x04":
+        return _xlsx_read(data, sheet)
+    if data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        raise ControllerError("To stary format Excela (.xls) - otwórz plik w Excelu i zapisz jako .xlsx albo CSV")
+    if b"\x00" in data[:4000] and data[:2] not in (b"\xff\xfe", b"\xfe\xff"):
+        raise ControllerError("Nieobsługiwany plik - wybierz arkusz Excel (.xlsx) albo CSV")
+    return [], 0, _csv_read(data)
+
+
+def _imp_header_words():
+    """Nagłówki rozpoznawane wprost: polskie i angielskie nazwy + kolumny eksportu panelu w każdym języku."""
+    words = {
+        "card": ["nr karty", "numer karty", "karta", "nr karty rfid", "numer breloka", "brelok", "identyfikator",
+                 "nr identyfikatora", "rfid", "card", "card no", "card number", "card id", "badge", "tag"],
+        "name": ["pracownik", "nazwa", "imie i nazwisko", "nazwisko i imie", "osoba", "wlasciciel", "uzytkownik",
+                 "nazwa uzytkownika", "name", "employee", "full name", "user", "user name", "owner", "person"],
+        "first": ["imie", "imiona", "first name", "firstname", "given name"],
+        "last": ["nazwisko", "last name", "lastname", "surname", "family name"],
+        "dept": ["dzial", "wydzial", "zespol", "grupa", "department", "dept", "team", "group", "division"],
+        "from": ["wazna od", "wazne od", "waznosc od", "data od", "od", "od dnia", "data rozpoczecia",
+                 "valid from", "start", "start date"],
+        "to": ["wazna do", "wazne do", "waznosc do", "data do", "do", "do dnia", "data waznosci", "waznosc",
+               "wygasa", "termin waznosci", "valid to", "valid until", "expiry", "expiry date", "expires", "end date"],
+    }
+    keys = {"card": "Nr karty", "name": "Pracownik", "dept": "Dział", "from": "Ważna od", "to": "Ważna do"}
+    for f, k in keys.items():
+        words[f] += [d[k] for d in _TRANSLATIONS.values() if isinstance(d, dict) and d.get(k)]
+    return {f: {_imp_norm(w) for w in ws} for f, ws in words.items()}
+
+
+def _imp_field(cell, words):
+    n = _imp_norm(cell)
+    if not n:
+        return None
+    for f in ("from", "to", "first", "last", "dept", "card", "name"):
+        if n in words[f]:
+            return f
+    if re.search(r"wazn|valid|wygas|expir", n):
+        return "from" if re.search(r"\b(od|from|start)\b", n) else "to"
+    if re.search(r"kart|card|rfid|brelok|identyfikator", n):
+        return "card"
+    if "imi" in n and "nazwisk" in n:
+        return "name"
+    if re.search(r"dzial|depart|wydzial", n):
+        return "dept"
+    return None
+
+
+def _imp_detect(rows):
+    """Wiersz nagłówka i kolumny pól. Bez nagłówka: numer karty = kolumna z samymi cyframi,
+    nazwa = pierwsza kolumna z literami."""
+    words = _imp_header_words()
+    for i, r in enumerate(rows[:15]):
+        m = {}
+        for j, cell in enumerate(r):
+            f = _imp_field(cell, words)
+            if f and f not in m:
+                m[f] = j
+        if "card" in m:
+            return i, m
+    body = [r for r in rows if any(r)][:200]
+    width = max((len(r) for r in body), default=0)
+    m = {}
+    for j in range(width):
+        vals = [r[j] for r in body if j < len(r) and r[j]]
+        if not vals:
+            continue
+        if "card" not in m and sum(bool(re.fullmatch(r"\d{1,19}", v.replace(" ", ""))) for v in vals) >= len(vals) * 0.6:
+            m["card"] = j
+        elif "name" not in m and sum(bool(re.search(r"[^\W\d_]", v)) for v in vals) >= len(vals) * 0.6:
+            m["name"] = j
+    return -1, m
+
+
+def _imp_card(v):
+    """Tekst z komórki -> (numer karty, uwaga) albo (None, błąd)."""
+    s = re.sub(r"[\s\u00a0]", "", str(v or ""))
+    if not s:
+        return None, "brak numeru karty"
+    if re.fullmatch(r"\d+\.0+", s):
+        s = s.split(".")[0]
+    if re.fullmatch(r"\d+(\.\d+)?[eE]\+?\d+", s):
+        return None, ("Excel zapisał numer w postaci wykładniczej i zgubił cyfry - ustaw kolumnę z numerami jako "
+                      "„Tekst” i wpisz numery ponownie")
+    m = re.fullmatch(r"(\d{1,3})[,/:](\d{1,5})", s)
+    if m:
+        fc, cn = int(m.group(1)), int(m.group(2))
+        if fc > 255 or cn > 65535:
+            return None, f"numer „{s}” nie jest zapisem kod obiektu,numer (najwyżej 255,65535)"
+        return str(fc * 100000 + cn), f"zamieniono z zapisu {s} (kod obiektu,numer) na numer widziany przez kontroler"
+    if not re.fullmatch(r"\d{1,19}", s):
+        return None, f"nieprawidłowy numer karty „{s[:24]}”"
+    k = card_key(s)
+    if k == "0":
+        return None, "numer karty 0 - kontroler takiej karty nie zapisze"
+    if int(k) > 0xFFFFFFFF:
+        return None, f"numer {k} jest za duży dla kontrolera (najwyżej 4294967295)"
+    return k, ""
+
+
+_NO_EXPIRY = None
+
+
+def _imp_date(v):
+    """Tekst daty -> RRRR-MM-DD, "" (pusto) albo None (nieczytelna). „bez terminu” -> domyślna data kontrolera."""
+    global _NO_EXPIRY
+    s = str(v or "").strip()
+    if not s or s in ("-", "—", "–"):
+        return ""
+    if _NO_EXPIRY is None:
+        _NO_EXPIRY = {_imp_norm(x) for x in ["bez terminu", "bezterminowo", "bezterminowa", "brak", "no expiry",
+                                               "none", "unlimited"]
+                      + [d.get("bez terminu", "") for d in _TRANSLATIONS.values() if isinstance(d, dict)]} - {""}
+    if _imp_norm(s) in _NO_EXPIRY:
+        return VALID_DEFAULT_TO.isoformat()
+    d = None
+    if re.fullmatch(r"\d{5}(\.\d+)?", s) and 30000 <= float(s) <= 80000:      # data Excela jako liczba
+        d = datetime.date(1899, 12, 30) + datetime.timedelta(days=int(float(s)))
+    else:
+        s1 = s.split(" ")[0].split("T")[0]
+        m = re.fullmatch(r"(\d{4})[-./](\d{1,2})[-./](\d{1,2})", s1)
+        m2 = re.fullmatch(r"(\d{1,2})[-./](\d{1,2})[-./](\d{4})", s1)
+        try:
+            if m:
+                d = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            elif m2:
+                d = datetime.date(int(m2.group(3)), int(m2.group(2)), int(m2.group(1)))
+        except ValueError:
+            d = None
+    if d is None or not datetime.date(2000, 1, 1) <= d <= datetime.date(2099, 12, 31):
+        return None
+    return d.isoformat()
+
+
+def _imp_file(b):
+    raw = _b(b, "file")
+    if not raw:
+        raise ControllerError("Wybierz plik z listą pracowników")
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except ValueError:
+        raise ControllerError("Plik nie dotarł w całości - wybierz go ponownie")
+    if not data.strip():
+        raise ControllerError("Plik jest pusty")
+    return data
+
+
+def _imp_plan(c, b):
+    """Podgląd i plan importu: plik + (opcjonalnie) wybór arkusza, wiersza nagłówka i kolumn."""
+    sheets, sheet, table = _table_read(_imp_file(b), _b(b, "sheet"))
+    try:
+        given = json.loads(_b(b, "mapping") or "null")
+    except ValueError:
+        given = None
+    if isinstance(given, dict) and str(_b(b, "sheet") or "0") == str(given.get("sheet", "0")):
+        header = int(given.get("header", -1))
+        m = {f: int(given[f]) for f in IMPORT_FIELDS if str(given.get(f, "")).lstrip("-").isdigit() and int(given[f]) >= 0}
+    else:
+        header, m = _imp_detect(table)
+    width = max((len(r) for r in table), default=0)
+    head = table[header] if 0 <= header < len(table) else []
+    columns = []
+    for j in range(width):
+        label = head[j] if j < len(head) and head[j] else ""
+        letters, n = "", j + 1
+        while n:
+            n, r = divmod(n - 1, 26)
+            letters = chr(65 + r) + letters
+        sample = next((r[j] for r in table[header + 1:] if j < len(r) and r[j]), "")
+        columns.append({"idx": j, "letter": letters, "label": label[:40], "sample": sample[:40]})
+    fallback = int(_b(b, "dept_id")) if _b(b, "dept_id").isdigit() else None
+    printed = _b(b, "printed") == "1"
+    out = {"sheets": sheets, "sheet": sheet, "header": header, "mapping": m, "columns": columns,
+           "head_rows": [[x[:30] for x in r[:12]] for r in table[:10]], "rows": [], "new_depts": [],
+           "udp": True, "fallback_dept": _dept_name_by_id(fallback), "printed": printed, "big": 0}
+    if "card" not in m:
+        out["counts"] = {k: 0 for k in ("new", "present", "dup", "error", "rename", "dates")}
+        out["problem"] = "Nie rozpoznano kolumny z numerem karty - wskaż ją poniżej"
+        return out, []
+    privs = _privileges_map(c)
+    out["udp"] = privs is not None
+    on_ctrl = {card_key(u["card"]): u["name"]
+               for u in c.users("", all_pages=True, cards=list(privs) if privs else None)["users"]}
+    with db() as con:
+        people = _people_map(con)
+        depts = {d["name"].lower(): d["name"] for d in departments()}
+    get = lambda r, f: (r[m[f]].strip() if f in m and m[f] < len(r) else "")
+    rows, seen, new_depts = [], set(), {}
+    empty_dept = {_imp_norm(x) for x in ("bez działu", "brak", "-", "—", "none", "no department")}
+    for i, r in enumerate(table[header + 1:], start=header + 2):
+        if not any(x.strip() for x in r):
+            continue
+        name = get(r, "name") or " ".join(x for x in (get(r, "first"), get(r, "last")) if x)
+        name = re.sub(r"\s+", " ", name)
+        k, note = _imp_card(get(r, "card"))
+        if k and printed and int(k) > WG_CN_MAX:
+            read = wg_read(k)
+            if not read:
+                k, note = None, f"numer {k} z nadruku czytnik widzi jako 0 - kontroler takiej karty nie zarejestruje"
+            else:
+                note = "; ".join(x for x in (note, f"przeliczono z nadruku {k}") if x)
+                k = str(read)
+        dept_raw = get(r, "dept")
+        dept = "" if not dept_raw or _imp_norm(dept_raw) in empty_dept else dept_raw[:40]
+        row = {"row": i, "card": k or get(r, "card")[:24], "name": AcbController._clip(name), "dept": dept,
+               "valid_from": "", "valid_to": "", "status": "new", "notes": [], "rename": False, "dates": False}
+        if note:
+            row["notes"].append(note)
+        if k is None:
+            row["status"] = "error"
+            rows.append(row)
+            continue
+        if AcbController._clip(name) != name:
+            row["notes"].append(f"nazwa skrócona do „{row['name']}” (kontroler mieści 32 bajty)")
+        if dept:
+            if dept.lower() in depts:
+                row["dept"] = depts[dept.lower()]
+            else:
+                row["dept"] = new_depts.setdefault(dept.lower(), dept)
+                row["dept_new"] = True
+        elif fallback is not None and not people.get(k, {}).get("dept_id"):
+            row["dept_id"] = fallback
+            row["dept"] = out["fallback_dept"]
+        row["dept_change"] = bool(row["dept"]) and row["dept"].lower() != (people.get(k, {}).get("dept") or "").lower()
+        bad = []
+        for f, key in (("from", "valid_from"), ("to", "valid_to")):
+            d = _imp_date(get(r, f))
+            if d is None:
+                bad.append(f"nieczytelna data „{get(r, f)[:20]}” (np. 2027-03-31 albo 31.03.2027; lata 2000–2099)")
+            else:
+                row[key] = d
+        if bad:
+            row.update(status="error")
+            row["notes"] += bad
+            rows.append(row)
+            continue
+        if row["valid_from"] and row["valid_to"] and row["valid_to"] < row["valid_from"]:
+            row["status"] = "error"
+            row["notes"].append("data „ważna do” jest wcześniejsza niż „ważna od”")
+            rows.append(row)
+            continue
+        cur = privs.get(k) if privs else None
+        if k in seen:
+            row["status"] = "dup"
+            row["notes"].append("ten numer jest w pliku więcej niż raz - liczy się pierwszy wiersz")
+        elif k in on_ctrl or (privs is not None and k in privs):
+            row["status"] = "present"
+            ctrl_name = on_ctrl.get(k, "")
+            if name and ctrl_name != row["name"]:
+                row["rename"] = True
+                row["ctrl_name"] = ctrl_name
+            if cur is not None and (row["valid_from"] or row["valid_to"]):
+                f_ = row["valid_from"] or (cur["from"].isoformat() if cur["from"] else "")
+                t_ = row["valid_to"] or (cur["to"].isoformat() if cur["to"] else "")
+                if (f_, t_) != (cur["from"].isoformat() if cur["from"] else "", cur["to"].isoformat() if cur["to"] else ""):
+                    row.update(dates=True, valid_from=f_, valid_to=t_)
+                    row["notes"].append("zmieni się ważność karty")
+            elif row["valid_from"] or row["valid_to"]:
+                row["notes"].append("ważność bez zmian - kanał UDP kontrolera nie odpowiada")
+        else:
+            row["dates"] = bool(row["valid_from"]) or row["valid_to"] not in ("", VALID_DEFAULT_TO.isoformat())
+            if not printed and int(k) > WG_CN_MAX:
+                if not wg_read(k) or wg_card(k) is None:
+                    row["notes"].append(card_warning(k))    # takiego numeru kontroler nigdy nie zgłosi
+                else:
+                    out["big"] += 1
+        seen.add(k)
+        if row["valid_to"] and row["valid_to"] < datetime.date.today().isoformat() and row["status"] != "dup":
+            row["notes"].append("data ważności już minęła - karta nie otworzy drzwi")
+        rows.append(row)
+    if len(rows) > IMPORT_MAX:
+        raise ControllerError(f"Plik ma {len(rows)} osób - naraz można zaimportować najwyżej {IMPORT_MAX}")
+    used = {r["dept"].lower() for r in rows if r.get("dept_new") and r["status"] in ("new", "present")}
+    out["new_depts"] = [n for k_, n in new_depts.items() if k_ in used]
+    for r in rows:
+        r["note"] = "; ".join(r.pop("notes"))
+    out["rows"] = rows
+    cnt = {k_: sum(r["status"] == k_ for r in rows) for k_ in ("new", "present", "dup", "error")}
+    cnt["rename"] = sum(r["rename"] and r["status"] == "present" for r in rows)
+    cnt["dates"] = sum(r["dates"] and r["status"] in ("new", "present") for r in rows)
+    out["counts"] = cnt
+    if not rows:
+        out["problem"] = "W pliku nie ma wierszy z pracownikami pod nagłówkiem"
+    return out, rows
+
+
+def import_preview(b):
+    c = require_active()
+    out, _ = _imp_plan(c, b)
+    return out
+
+
+def import_state():
+    c = require_active()
+    with _BULK_LOCK:
+        st = _BULK.get(ctrl_key(c))
+        return dict(st) if st and st.get("kind") == "import" else {"running": False, "finished": None}
+
+
+def import_start(b):
+    c = require_active()
+    if c.auto:
+        raise ControllerError("Zakończ tryb auto-dodawania kart przed importem")
+    out, rows = _imp_plan(c, b)
+    if out.get("problem"):
+        raise ControllerError(out["problem"])
+    rename = _b(b, "rename") == "1"
+    todo = []
+    for r in rows:
+        if r["status"] not in ("new", "present"):
+            continue
+        r["rename"] = rename and r["rename"] and r["status"] == "present"
+        if r["status"] == "present" and not (r["rename"] or r["dates"] or r["dept_change"]):
+            continue                    # nic do zmiany
+        todo.append(r)
+    if not todo:
+        raise ControllerError("Nie ma czego zaimportować - wszystkie osoby z pliku są już w kontrolerze bez zmian")
+    with _BULK_LOCK:
+        _cards_busy(c)
+        st = _BULK[ctrl_key(c)] = {
+            "kind": "import", "file": _b(b, "name")[:80], "running": True, "total": len(todo), "done": 0,
+            "added": 0, "assigned": 0, "renamed": 0, "dated": 0, "depts_created": 0, "current": "",
+            "failed": [], "stopped": "", "warning": "", "finished": None}
+        threading.Thread(target=_cards_run, args=(c, todo, st, out["new_depts"]), daemon=True).start()
+    return import_state()
+
+
+def _xlsx_write(rows, widths, text_cols=()):
+    """Najprostszy plik .xlsx (jeden arkusz, teksty jako inlineStr). `text_cols` - kolumny w formacie „Tekst”,
+    żeby Excel nie zamieniał długich numerów kart na postać wykładniczą."""
+    import zipfile
+
+    def ref(j):
+        s, n = "", j + 1
+        while n:
+            n, r = divmod(n - 1, 26)
+            s = chr(65 + r) + s
+        return s
+    cols = "".join(f'<col min="{j + 1}" max="{j + 1}" width="{w}" customWidth="1"{" style=\"2\"" if j in text_cols else ""}/>'
+                   for j, w in enumerate(widths))
+    body = "".join(
+        f'<row r="{i + 1}">' + "".join(
+            f'<c r="{ref(j)}{i + 1}" t="inlineStr" s="{1 if i == 0 else (2 if j in text_cols else 0)}">'
+            f'<is><t>{html.escape(str(v), quote=False)}</t></is></c>' for j, v in enumerate(r)) + "</row>"
+        for i, r in enumerate(rows))
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    rns = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    files = {
+        "[Content_Types].xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        '</Types>',
+        "_rels/.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        '</Relationships>',
+        "xl/workbook.xml": f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook {ns} {rns}>'
+        '<sheets><sheet name="Pracownicy" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        '</Relationships>',
+        "xl/styles.xml": f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet {ns}>'
+        '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
+        '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+        '<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>'
+        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+        '</styleSheet>',
+        "xl/worksheets/sheet1.xml": f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet {ns}>'
+        '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+        f'</sheetView></sheetViews><cols>{cols}</cols><sheetData>{body}</sheetData></worksheet>',
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in files.items():
+            z.writestr(name, text)
+    return buf.getvalue()
+
+
+def import_template():
+    """Wzór pliku importu: nagłówki rozpoznawane przez import, kolumna numerów w formacie „Tekst”."""
+    head = [_tr(x) for x in ("Dział", "Pracownik", "Nr karty", "Ważna od", "Ważna do")]
+    return _xlsx_write([head], [22, 32, 16, 14, 14], text_cols=(2,))
 
 
 def people_assign_bulk(cards, dept_id):
@@ -6583,6 +7185,7 @@ ROUTES_GET = {
     "/api/user": (lambda q: require_active().user_detail(_b(q, "user_id"), _b(q, "card")), "viewer"),
     "/api/backup/restore": (lambda q: restore_state(), "admin"),
     "/api/cards/bulk": (lambda q: bulk_add_state(), "operator"),
+    "/api/import": (lambda q: import_state(), "operator"),
     "/api/live": (live, "viewer"),
     "/api/presence": (presence_state, "viewer"),
     "/api/audit": (audit_list, "admin"),
@@ -6617,6 +7220,8 @@ ROUTES_POST = {
     "/api/entryhours": (lambda b: entry_hours_save(_b(b, "config")), "admin"),
     "/api/addcard": (lambda b: add_card_active(_b(b, "card"), _b(b, "name"), _b(b, "valid_from"), _b(b, "valid_to")), "operator"),
     "/api/cards/bulk/preview": (lambda b: bulk_add_preview(_b(b, "list")), "operator"),
+    "/api/import/preview": (import_preview, "operator"),
+    "/api/import": (import_start, "operator"),
     "/api/cards/bulk": (lambda b: bulk_add_start(_b(b, "list"), _b(b, "dept_id"), _b(b, "valid_to")), "operator"),
     "/api/autoadd": (lambda b: require_active().auto_add(), "operator"),
     "/api/autoadd/stop": (lambda b: require_active().auto_add_stop(), "operator"),
@@ -6714,6 +7319,8 @@ AUDIT_POST = {
     "/api/entryhours": ("Zapis godzin wejścia", lambda b: ""),
     "/api/addcard": ("Dodanie karty", lambda b: f"karta {_b(b, 'card')} ({_b(b, 'name')})"
                                                  + (f", ważna do {_b(b, 'valid_to')}" if _b(b, "valid_to") else "")),
+    "/api/import": ("Import pracowników z pliku", lambda b: f"plik {_b(b, 'name')}"
+                                                            + (", ze zmianą nazw" if _b(b, "rename") == "1" else "")),
     "/api/cards/bulk": ("Dodanie listy kart", lambda b: f"wierszy: {len([x for x in _b(b, 'list').splitlines() if x.strip()])}"
                                                  + (f", dział: {_dept_txt(b)}" if _b(b, "dept_id") else ", bez działu")
                                                  + (f", ważne do {_b(b, 'valid_to')}" if _b(b, "valid_to") else "")),
@@ -6770,6 +7377,7 @@ AUDIT_GET = {
     "/api/backup/users.json": ("Pobranie kopii użytkowników", ""),
     "/api/worktime.csv": ("Eksport czasu pracy (CSV)", ""),
     "/api/users.csv": ("Eksport listy pracowników (CSV)", ""),
+    "/api/import/template.xlsx": ("Pobranie wzoru pliku importu", ""),
     "/print/worktime": ("Wydruk ewidencji czasu pracy", ""),
     "/print/presence": ("Wydruk listy osób w budynku", ""),
     "/api/backups/file": ("Pobranie pliku kopii zapasowej", ""),
@@ -6877,7 +7485,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(auth_state())
         q = parse_qs(u.query)
         files = {"/api/worktime.csv": "viewer", "/api/users.csv": "viewer", "/api/backup/users.json": "operator",
-                 "/print/worktime": "viewer",
+                 "/api/import/template.xlsx": "operator", "/print/worktime": "viewer",
                  "/print/presence": "viewer", "/api/backups/file": "admin"}
         if u.path in files:
             if self._denied(sess, files[u.path]):
@@ -6890,6 +7498,9 @@ class Handler(BaseHTTPRequestHandler):
                     _, _, text = users_csv(q)
                     ctype, data = "text/csv", text.encode("utf-8")
                     name = f"pracownicy_{datetime.date.today().isoformat()}.csv"
+                elif u.path == "/api/import/template.xlsx":
+                    ctype, data = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", import_template()
+                    name = "wzor-importu-pracownikow.xlsx"
                 elif u.path == "/api/backup/users.json":
                     name, text = users_backup_file()
                     ctype, data = "application/json", text.encode("utf-8")
@@ -6908,7 +7519,8 @@ class Handler(BaseHTTPRequestHandler):
                                       "text/html; charset=utf-8")
                 return self._json({"error": str(e)}, 502)
             audit(AUDIT_GET[u.path][0], name)
-            return self._send(200, data, f"{ctype}; charset=utf-8" if ctype != "application/octet-stream" else ctype,
+            return self._send(200, data, f"{ctype}; charset=utf-8" if ctype.startswith(("text/", "application/json"))
+                              else ctype,
                               [("Content-Disposition", f'attachment; filename="{name}"')])
         route = ROUTES_GET.get(u.path)
         if not route:
@@ -8052,6 +8664,29 @@ tr.past td{opacity:.55}
         a ich nazwę w kontrolerze zmienia się przyciskiem „Edytuj / dostęp”. Każda nowa karta dostaje dostęp do wszystkich drzwi (jak przy dodawaniu pojedynczo); uprawnienia zmienisz
         potem w „Edytuj / dostęp”. Numery <b>powyżej 65535</b> panel sprawdza tak samo jak przy dodawaniu pojedynczej karty.</p>
     </div>
+    <div class="card" data-role="operator">
+      <div class="ch"><h2>Import pracowników z pliku Excel</h2><div class="spacer"></div>
+        <span class="muted small">przeniesienie spisu z innego systemu</span></div>
+      <p class="lead" style="margin:0">Plik <b>Excel (.xlsx)</b> albo <b>CSV</b> z jedną osobą w wierszu: <b>numer karty</b>
+        i <b>imię i nazwisko</b>, a jeśli są - <b>dział</b> i daty <b>ważna od / ważna do</b>. Panel sam rozpozna kolumny po
+        nagłówkach i przed zapisem pokaże, co zrobi z każdą osobą.</p>
+      <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <button class="btn" id="impPick" onclick="$('#impFile').click()">📄 Wybierz plik...</button>
+        <input type="file" id="impFile" accept=".xlsx,.xlsm,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" hidden onchange="impPick(this)">
+        <button class="btn ghost" onclick="impTemplate(this)">⬇️ Wzór pliku (Excel)</button>
+        <label class="fld"><span class="lbl">Dział dla osób bez działu w pliku</span><select id="impDept" onchange="impRefresh()"></select></label>
+      </div>
+      <div id="impBox" hidden style="margin-top:14px"></div>
+      <details class="help"><summary>Import z pliku - jak działa</summary>
+        <div class="hb"><ul>
+          <li><b>Kolumny</b> panel rozpoznaje po nagłówkach, np. „Nr karty”, „Numer karty”, „Karta”; „Pracownik”, „Imię i nazwisko” albo osobno „Imię” i „Nazwisko”; „Dział”; „Ważna od”, „Ważna do”, „Data ważności”. Plik z eksportu CSV tego panelu też się nadaje. Gdy panel źle zgadnie, wskaż kolumny w podglądzie.</li>
+          <li><b>Numer karty</b> - taki, jaki widzi kontroler (jak w logu przejść). Zapis „kod obiektu,numer” (np. 045,12345) panel zamienia sam. W Excelu ustaw kolumnę z numerami jako „Tekst” - inaczej długie numery Excel zamienia na postać wykładniczą i gubi cyfry (wzór pliku ma to już ustawione).</li>
+          <li><b>Daty</b> w formacie 2027-03-31 albo 31.03.2027 (albo komórka z datą w Excelu); „bez terminu” albo puste pole - bez daty końcowej.</li>
+          <li><b>Działy</b> z pliku, których panel jeszcze nie zna, powstaną same. Osoby bez działu w pliku mogą trafić do działu wybranego powyżej.</li>
+          <li><b>Karty, które już są w kontrolerze</b>, nie są dodawane drugi raz - panel ustawia im dział i daty z pliku. Nazwę w kontrolerze zmienia tylko po zaznaczeniu tej opcji w podglądzie.</li>
+          <li>Nowe karty dostają dostęp do wszystkich drzwi (jak przy dodawaniu pojedynczo). Najwyżej 2000 osób w jednym pliku; kontroler przyjmuje karty po jednej, więc duży plik importuje się kilka minut - postęp widać tutaj, nawet po odświeżeniu strony.</li>
+        </ul></div></details>
+    </div>
     <div class="card">
       <div class="ch"><h2>Użytkownicy</h2><span class="muted small" id="usersCount"></span></div>
       <div class="toolbar">
@@ -8709,7 +9344,7 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
   b.classList.add('active'); $('#'+b.dataset.tab).classList.add('active');
   if(b.dataset.tab==='find')loadSaved();
-  if(b.dataset.tab==='cards'){loadUsers();restoreResume();bulkResume();loadDirectory();}
+  if(b.dataset.tab==='cards'){loadUsers();restoreResume();bulkResume();impResume();loadDirectory();}
   if(b.dataset.tab==='log')openLogTab();
   if(b.dataset.tab==='work')openWorkTab();
   if(b.dataset.tab==='door'||b.dataset.tab==='system')fillForms();
@@ -9346,6 +9981,7 @@ function renderDepts(){
   setOptions($('#fDept'),deptOptions('',{all:'Wszystkie działy',none:'Bez działu'}));
   setOptions($('#wDept'),deptOptions('',{all:'Wszystkie działy',none:'Bez działu'}));
   setOptions($('#bulkDept'),deptOptions('',{all:'— bez działu —'}));
+  setOptions($('#impDept'),deptOptions('',{all:'— bez działu —'}));
   setOptions($('#selDept'),deptOptions('',{all:'— bez działu —'}));
 }
 async function addDept(){const name=$('#newDept').value.trim();if(!name){toast('Podaj nazwę działu','err');return;}
@@ -9598,7 +10234,85 @@ function renderBulk(s){const box=$('#bulkBox');box.hidden=false;$('#bulkCheckBtn
   if(!s.stopped&&!s.failed.length)$('#bulkList').value='';
   loadUsers();loadPeople();
   toast(s.stopped?'Dodawanie listy przerwane':'Dodano '+s.added+' '+kartPl(s.added),s.stopped?'err':'ok');}
-async function bulkResume(){try{const s=await api('/api/cards/bulk');if(s.running)renderBulk(s);}catch(e){}}
+async function bulkResume(){try{const s=await api('/api/cards/bulk');if(s.running&&s.kind!=='import')renderBulk(s);}catch(e){}}
+// -- import pracowników z pliku Excel / CSV --
+// Plik czyta serwer (xlsx bez dodatkowych bibliotek); przeglądarka wysyła go jako base64 przy każdym podglądzie,
+// a przypisanie kolumn wybrane w podglądzie wraca do serwera - plan importu liczy zawsze serwer.
+let imp=null,impPoll=null;
+const IMP_FIELDS=[['card','Nr karty'],['name','Imię i nazwisko'],['first','Imię'],['last','Nazwisko'],['dept','Dział'],['from','Ważna od'],['to','Ważna do']];
+function b64(buf){const u=new Uint8Array(buf);let s='';for(let i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s);}
+async function impTemplate(b){b.disabled=true;try{await downloadFile('/api/import/template.xlsx','wzor-importu-pracownikow.xlsx');}
+  catch(e){toast('Błąd: '+e.message,'err');}finally{b.disabled=false;}}
+async function impPick(inp){const f=inp.files[0];inp.value='';if(!f)return;
+  if(f.size>2*1024*1024){toast('Plik jest za duży (najwyżej 2 MB) - zostaw w nim tylko listę pracowników','err');return;}
+  imp={name:f.name,file:b64(await f.arrayBuffer()),sheet:'0',mapping:null,printed:false};impRefresh();}
+function impForm(extra){return form(Object.assign({file:imp.file,name:imp.name,sheet:imp.sheet,dept_id:$('#impDept').value,printed:imp.printed?'1':'0',
+  mapping:imp.mapping?JSON.stringify(Object.assign({sheet:imp.sheet},imp.mapping)):''},extra||{}));}
+async function impRefresh(){if(!imp)return;const box=$('#impBox');box.hidden=false;
+  box.innerHTML='<span class="spin"></span> Odczyt pliku i porównanie z kartami w kontrolerze...';
+  try{renderImpPreview(await api('/api/import/preview',impForm()));}
+  catch(e){box.innerHTML='<span class="err-t">'+esc(e.message)+'</span> <button class="btn ghost sm" onclick="impClose()">Zamknij</button>';}}
+function impClose(){imp=null;$('#impBox').hidden=true;$('#impBox').innerHTML='';}
+function impSet(){const m={header:parseInt($('#impHeader').value)};
+  IMP_FIELDS.forEach(([f])=>{const v=$('#impCol_'+f).value;if(v!=='')m[f]=parseInt(v);});imp.mapping=m;impRefresh();}
+function impSheet(v){imp.sheet=v;imp.mapping=null;impRefresh();}
+function renderImpPreview(p){imp.mapping=Object.assign({header:p.header},p.mapping);
+  const c=p.counts,n=p.rows.filter(r=>r.status==='new'||(r.status==='present'&&(r.dates||r.dept_change||r.rename))).length;
+  // dane z pliku (nagłówki, nazwiska, działy) z data-noi18n - tłumacz interfejsu nie może ich zmieniać
+  const raw=v=>'<span data-noi18n>'+esc(v)+'</span>';
+  const colOpt=(f)=>'<option value="">— brak —</option>'+p.columns.map(x=>`<option data-noi18n value="${x.idx}" ${p.mapping[f]===x.idx?'selected':''}>${esc(x.letter)}${x.label?': '+esc(x.label):(x.sample?' = '+esc(x.sample):'')}</option>`).join('');
+  const hdrOpt='<option value="-1">brak nagłówka</option>'+p.head_rows.map((r,i)=>`<option data-noi18n value="${i}" ${p.header===i?'selected':''}>${i+1}. ${esc(r.filter(Boolean).slice(0,4).join(' · ').slice(0,60))}</option>`).join('');
+  const st={new:'<span class="pill on">nowa</span>',present:'<span class="pill unv">już jest</span>',dup:'<span class="pill warn">powtórka</span>',error:'<span class="pill off">błąd</span>'};
+  const dash='<span class="muted">—</span>';
+  const vt=r=>r.valid_to==='2029-12-31'?'<span class="muted small">bez terminu</span>':r.valid_to?raw(r.valid_to):dash;
+  $('#impBox').innerHTML=`<div class="kv">
+    <div><b data-noi18n>${esc(imp.name)}</b>${p.sheets.length>1?` · <label class="small">arkusz <select data-noi18n onchange="impSheet(this.value)">${p.sheets.map((x,i)=>`<option value="${i}" ${i===p.sheet?'selected':''}>${esc(x)}</option>`).join('')}</select></label>`:''}</div>
+    <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:flex-end">
+      <label class="fld"><span class="lbl">Nagłówek</span><select id="impHeader" onchange="impSet()">${hdrOpt}</select></label>
+      ${IMP_FIELDS.map(([f,l])=>`<label class="fld"><span class="lbl">${l}${f==='card'?' *':''}</span><select id="impCol_${f}" onchange="impSet()">${colOpt(f)}</select></label>`).join('')}
+    </div>
+    ${p.problem?'<div class="small" style="color:var(--err);margin-top:8px">'+esc(p.problem)+'</div>':`
+    <div class="small" style="margin-top:10px">Osób w pliku: <b>${p.rows.length}</b> · nowych kart: <b>${c.new}</b> · już w kontrolerze: <b>${c.present}</b>${c.dup?' · powtórek: <b>'+c.dup+'</b>':''}${c.error?' · <span style="color:var(--err)">błędnych: <b>'+c.error+'</b></span>':''}${c.dates?' · z datą ważności: <b>'+c.dates+'</b>':''}</div>
+    ${p.new_depts.length?'<div class="small" style="margin-top:4px">Nowe działy: <b data-noi18n>'+p.new_depts.map(esc).join(', ')+'</b></div>':''}
+    ${p.big||p.printed?`<div class="small" style="margin-top:6px">${p.printed?'':'<span style="color:var(--warn)">Numerów większych niż 65535: <b>'+p.big+'</b>.</span> <span>Jeśli to numery z logu przejść albo z innego kontrolera, są poprawne. Jeśli to numery nadrukowane na kartach, kontroler zobaczy je pod innymi numerami - zaznacz przeliczenie (sprawdź najpierw jedną kartę w „Numer na karcie a numer w kontrolerze”).</span>'}
+      <label style="display:flex;gap:6px;margin-top:4px;align-items:center"><input type="checkbox" ${p.printed?'checked':''} onchange="imp.printed=this.checked;impRefresh()">
+      Numery w pliku to numery nadrukowane na kartach - przelicz na numery widziane przez kontroler</label></div>`:''}
+    ${p.udp?'':'<div class="small" style="color:var(--warn);margin-top:4px">Kanał UDP 60000 kontrolera nie odpowiada - daty ważności mogą się nie zapisać.</div>'}
+    <div class="tw" style="max-height:360px;overflow:auto;margin-top:8px"><table><thead><tr>
+      <th>Wiersz</th><th>Nr karty</th><th>Nazwa</th><th>Dział</th><th>Ważna od</th><th>Ważna do</th><th>Stan</th><th>Uwaga</th></tr></thead><tbody>
+      ${p.rows.map(r=>`<tr><td class="muted">${r.row}</td><td>${r.card?(r.status==='error'?raw(r.card):cardCell(r.card)):dash}</td>
+        <td>${r.name?raw(r.name):'<span class="muted">bez nazwy</span>'}${r.rename?'<br><span class="muted small">w kontrolerze: '+(r.ctrl_name?raw(r.ctrl_name):'bez nazwy')+'</span>':''}</td>
+        <td>${r.dept?raw(r.dept)+(r.dept_new?' <span class="pill unv">nowy</span>':''):dash}</td>
+        <td>${r.valid_from?raw(r.valid_from):dash}</td><td>${vt(r)}</td><td>${st[r.status]||''}</td><td class="small muted">${esc(r.note)}</td></tr>`).join('')}</tbody></table></div>
+    ${c.rename?`<label class="small" style="display:flex;gap:6px;margin-top:8px;align-items:center"><input type="checkbox" id="impRename">
+      Zmień nazwy w kontrolerze na te z pliku (inna nazwa: ${c.rename} os.)</label>`:''}
+    ${c.error?'<div class="small" style="color:var(--warn);margin-top:6px">Wiersze z błędem będą pominięte - popraw je w pliku i wybierz go ponownie.</div>':''}`}
+    <div class="row" style="margin-top:10px">
+      ${p.problem?'':`<button class="btn" onclick="impRun(this)" ${n?'':'disabled'}>${n?'Importuj '+n+' os.':'Nie ma nic do zmiany'}</button>`}
+      <button class="btn ghost" onclick="impClose()">Anuluj</button></div></div>`;}
+async function impRun(b){b.disabled=true;
+  try{renderImp(await api('/api/import',impForm({rename:$('#impRename')&&$('#impRename').checked?'1':'0'})));}
+  catch(e){b.disabled=false;toast('Błąd: '+e.message,'err');}}
+function renderImp(s){const box=$('#impBox');box.hidden=false;$('#impPick').disabled=!!s.running;
+  if(s.running){if(!impPoll)impPoll=setInterval(async()=>{try{renderImp(await api('/api/import'));}catch(e){}},1000);
+    box.innerHTML='<div class="kv"><span class="spin"></span> Import z pliku: '+Math.min(s.done+1,s.total)+' z '+s.total
+      +(s.current?' ('+esc(s.current)+')':'')+' - nie rozłączaj kontrolera.</div>';return;}
+  clearInterval(impPoll);impPoll=null;
+  const l=['dodano nowych kart: <b>'+s.added+'</b>'];
+  if(s.depts_created)l.push('utworzono działów: <b>'+s.depts_created+'</b>');
+  if(s.assigned)l.push('przypisano do działów: <b>'+s.assigned+'</b> os.');
+  if(s.dated)l.push('ustawiono ważność: <b>'+s.dated+'</b>');
+  if(s.renamed)l.push('zmieniono nazwy: <b>'+s.renamed+'</b>');
+  box.innerHTML=`<div class="kv">${s.stopped?'<b style="color:var(--err)">Import przerwany: '+esc(s.stopped)+'</b>'
+      :'<b style="color:var(--ok)">Import zakończony</b>'}${s.file?' <span class="muted small" data-noi18n>· '+esc(s.file)+'</span>':''}
+    <div class="small" style="margin-top:4px">${l.map(x=>'<span>'+x+'</span>').join(' · ')}</div>
+    ${s.failed.length?'<div class="small" style="color:var(--warn);margin-top:6px">Problemy:<br>'
+      +s.failed.map(f=>(f.name?'<span data-noi18n>'+esc(f.name)+'</span> - ':'')+'<span>'+esc('karta '+f.card+': '+f.error)+'</span>').join('<br>')+'</div>':''}
+    ${s.warning?'<div class="small" style="color:var(--warn);margin-top:6px">'+esc(s.warning)+'</div>':''}
+    <div class="row" style="margin-top:10px"><button class="btn ghost" onclick="impClose()">Zamknij</button></div></div>`;
+  imp=null;loadUsers();loadPeople();
+  toast(s.stopped?'Import przerwany':'Import zakończony - nowych kart: '+s.added,s.stopped?'err':'ok');}
+async function impResume(){try{const s=await api('/api/import');if(s.running)renderImp(s);}catch(e){}}
 function isoDay(off){const d=new Date();d.setDate(d.getDate()+off);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function vQuick(days){if(!days){$('#userDlgFrom').value='';$('#userDlgTo').value='';return;}
   if(!$('#userDlgFrom').value||$('#userDlgFrom').value>isoDay(0))$('#userDlgFrom').value=isoDay(0);$('#userDlgTo').value=isoDay(days);}

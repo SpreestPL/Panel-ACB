@@ -278,7 +278,7 @@ tr.past td{opacity:.55}
 </style></head><body class="locked">
 <div id="authView" class="authview">
   <div class="authbox">
-    <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.14.0</span></div></div>
+    <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.15.0</span></div></div>
     <label class="fld langfld"><span class="lbl" data-noi18n>🌐 Język · Language</span><select class="langsel" data-noi18n onchange="setLanguage(this.value)"></select></label>
     <form id="loginForm" onsubmit="doLogin(event)" hidden>
       <h1>Zaloguj się</h1><p class="muted small" style="margin:0 0 14px">Konto panelu nadaje administrator panelu.</p>
@@ -308,7 +308,7 @@ tr.past td{opacity:.55}
   </div>
 </div>
 <header>
-  <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.14.0<span class="pill unv" id="modeBadge" hidden title="Panel uruchamiany doraźnie - funkcje wymagające stałego połączenia są wyłączone" style="margin-left:6px">tryb offline</span></span></div></div>
+  <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.15.0<span class="pill unv" id="modeBadge" hidden title="Panel uruchamiany doraźnie - funkcje wymagające stałego połączenia są wyłączone" style="margin-left:6px">tryb offline</span></span></div></div>
   <div class="conn" id="conn">
     <span class="dot" id="dot"></span>
     <div class="cinfo">
@@ -552,6 +552,29 @@ tr.past td{opacity:.55}
       <p class="hint">Karty, które są już w kontrolerze, nie są dodawane po raz drugi - dostają z listy sam dział,
         a ich nazwę w kontrolerze zmienia się przyciskiem „Edytuj / dostęp”. Każda nowa karta dostaje dostęp do wszystkich drzwi (jak przy dodawaniu pojedynczo); uprawnienia zmienisz
         potem w „Edytuj / dostęp”. Numery <b>powyżej 65535</b> panel sprawdza tak samo jak przy dodawaniu pojedynczej karty.</p>
+    </div>
+    <div class="card" data-role="operator">
+      <div class="ch"><h2>Import pracowników z pliku Excel</h2><div class="spacer"></div>
+        <span class="muted small">przeniesienie spisu z innego systemu</span></div>
+      <p class="lead" style="margin:0">Plik <b>Excel (.xlsx)</b> albo <b>CSV</b> z jedną osobą w wierszu: <b>numer karty</b>
+        i <b>imię i nazwisko</b>, a jeśli są - <b>dział</b> i daty <b>ważna od / ważna do</b>. Panel sam rozpozna kolumny po
+        nagłówkach i przed zapisem pokaże, co zrobi z każdą osobą.</p>
+      <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <button class="btn" id="impPick" onclick="$('#impFile').click()">📄 Wybierz plik...</button>
+        <input type="file" id="impFile" accept=".xlsx,.xlsm,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" hidden onchange="impPick(this)">
+        <button class="btn ghost" onclick="impTemplate(this)">⬇️ Wzór pliku (Excel)</button>
+        <label class="fld"><span class="lbl">Dział dla osób bez działu w pliku</span><select id="impDept" onchange="impRefresh()"></select></label>
+      </div>
+      <div id="impBox" hidden style="margin-top:14px"></div>
+      <details class="help"><summary>Import z pliku - jak działa</summary>
+        <div class="hb"><ul>
+          <li><b>Kolumny</b> panel rozpoznaje po nagłówkach, np. „Nr karty”, „Numer karty”, „Karta”; „Pracownik”, „Imię i nazwisko” albo osobno „Imię” i „Nazwisko”; „Dział”; „Ważna od”, „Ważna do”, „Data ważności”. Plik z eksportu CSV tego panelu też się nadaje. Gdy panel źle zgadnie, wskaż kolumny w podglądzie.</li>
+          <li><b>Numer karty</b> - taki, jaki widzi kontroler (jak w logu przejść). Zapis „kod obiektu,numer” (np. 045,12345) panel zamienia sam. W Excelu ustaw kolumnę z numerami jako „Tekst” - inaczej długie numery Excel zamienia na postać wykładniczą i gubi cyfry (wzór pliku ma to już ustawione).</li>
+          <li><b>Daty</b> w formacie 2027-03-31 albo 31.03.2027 (albo komórka z datą w Excelu); „bez terminu” albo puste pole - bez daty końcowej.</li>
+          <li><b>Działy</b> z pliku, których panel jeszcze nie zna, powstaną same. Osoby bez działu w pliku mogą trafić do działu wybranego powyżej.</li>
+          <li><b>Karty, które już są w kontrolerze</b>, nie są dodawane drugi raz - panel ustawia im dział i daty z pliku. Nazwę w kontrolerze zmienia tylko po zaznaczeniu tej opcji w podglądzie.</li>
+          <li>Nowe karty dostają dostęp do wszystkich drzwi (jak przy dodawaniu pojedynczo). Najwyżej 2000 osób w jednym pliku; kontroler przyjmuje karty po jednej, więc duży plik importuje się kilka minut - postęp widać tutaj, nawet po odświeżeniu strony.</li>
+        </ul></div></details>
     </div>
     <div class="card">
       <div class="ch"><h2>Użytkownicy</h2><span class="muted small" id="usersCount"></span></div>
@@ -1212,7 +1235,7 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
   b.classList.add('active'); $('#'+b.dataset.tab).classList.add('active');
   if(b.dataset.tab==='find')loadSaved();
-  if(b.dataset.tab==='cards'){loadUsers();restoreResume();bulkResume();loadDirectory();}
+  if(b.dataset.tab==='cards'){loadUsers();restoreResume();bulkResume();impResume();loadDirectory();}
   if(b.dataset.tab==='log')openLogTab();
   if(b.dataset.tab==='work')openWorkTab();
   if(b.dataset.tab==='door'||b.dataset.tab==='system')fillForms();
@@ -1849,6 +1872,7 @@ function renderDepts(){
   setOptions($('#fDept'),deptOptions('',{all:'Wszystkie działy',none:'Bez działu'}));
   setOptions($('#wDept'),deptOptions('',{all:'Wszystkie działy',none:'Bez działu'}));
   setOptions($('#bulkDept'),deptOptions('',{all:'— bez działu —'}));
+  setOptions($('#impDept'),deptOptions('',{all:'— bez działu —'}));
   setOptions($('#selDept'),deptOptions('',{all:'— bez działu —'}));
 }
 async function addDept(){const name=$('#newDept').value.trim();if(!name){toast('Podaj nazwę działu','err');return;}
@@ -2101,7 +2125,85 @@ function renderBulk(s){const box=$('#bulkBox');box.hidden=false;$('#bulkCheckBtn
   if(!s.stopped&&!s.failed.length)$('#bulkList').value='';
   loadUsers();loadPeople();
   toast(s.stopped?'Dodawanie listy przerwane':'Dodano '+s.added+' '+kartPl(s.added),s.stopped?'err':'ok');}
-async function bulkResume(){try{const s=await api('/api/cards/bulk');if(s.running)renderBulk(s);}catch(e){}}
+async function bulkResume(){try{const s=await api('/api/cards/bulk');if(s.running&&s.kind!=='import')renderBulk(s);}catch(e){}}
+// -- import pracowników z pliku Excel / CSV --
+// Plik czyta serwer (xlsx bez dodatkowych bibliotek); przeglądarka wysyła go jako base64 przy każdym podglądzie,
+// a przypisanie kolumn wybrane w podglądzie wraca do serwera - plan importu liczy zawsze serwer.
+let imp=null,impPoll=null;
+const IMP_FIELDS=[['card','Nr karty'],['name','Imię i nazwisko'],['first','Imię'],['last','Nazwisko'],['dept','Dział'],['from','Ważna od'],['to','Ważna do']];
+function b64(buf){const u=new Uint8Array(buf);let s='';for(let i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s);}
+async function impTemplate(b){b.disabled=true;try{await downloadFile('/api/import/template.xlsx','wzor-importu-pracownikow.xlsx');}
+  catch(e){toast('Błąd: '+e.message,'err');}finally{b.disabled=false;}}
+async function impPick(inp){const f=inp.files[0];inp.value='';if(!f)return;
+  if(f.size>2*1024*1024){toast('Plik jest za duży (najwyżej 2 MB) - zostaw w nim tylko listę pracowników','err');return;}
+  imp={name:f.name,file:b64(await f.arrayBuffer()),sheet:'0',mapping:null,printed:false};impRefresh();}
+function impForm(extra){return form(Object.assign({file:imp.file,name:imp.name,sheet:imp.sheet,dept_id:$('#impDept').value,printed:imp.printed?'1':'0',
+  mapping:imp.mapping?JSON.stringify(Object.assign({sheet:imp.sheet},imp.mapping)):''},extra||{}));}
+async function impRefresh(){if(!imp)return;const box=$('#impBox');box.hidden=false;
+  box.innerHTML='<span class="spin"></span> Odczyt pliku i porównanie z kartami w kontrolerze...';
+  try{renderImpPreview(await api('/api/import/preview',impForm()));}
+  catch(e){box.innerHTML='<span class="err-t">'+esc(e.message)+'</span> <button class="btn ghost sm" onclick="impClose()">Zamknij</button>';}}
+function impClose(){imp=null;$('#impBox').hidden=true;$('#impBox').innerHTML='';}
+function impSet(){const m={header:parseInt($('#impHeader').value)};
+  IMP_FIELDS.forEach(([f])=>{const v=$('#impCol_'+f).value;if(v!=='')m[f]=parseInt(v);});imp.mapping=m;impRefresh();}
+function impSheet(v){imp.sheet=v;imp.mapping=null;impRefresh();}
+function renderImpPreview(p){imp.mapping=Object.assign({header:p.header},p.mapping);
+  const c=p.counts,n=p.rows.filter(r=>r.status==='new'||(r.status==='present'&&(r.dates||r.dept_change||r.rename))).length;
+  // dane z pliku (nagłówki, nazwiska, działy) z data-noi18n - tłumacz interfejsu nie może ich zmieniać
+  const raw=v=>'<span data-noi18n>'+esc(v)+'</span>';
+  const colOpt=(f)=>'<option value="">— brak —</option>'+p.columns.map(x=>`<option data-noi18n value="${x.idx}" ${p.mapping[f]===x.idx?'selected':''}>${esc(x.letter)}${x.label?': '+esc(x.label):(x.sample?' = '+esc(x.sample):'')}</option>`).join('');
+  const hdrOpt='<option value="-1">brak nagłówka</option>'+p.head_rows.map((r,i)=>`<option data-noi18n value="${i}" ${p.header===i?'selected':''}>${i+1}. ${esc(r.filter(Boolean).slice(0,4).join(' · ').slice(0,60))}</option>`).join('');
+  const st={new:'<span class="pill on">nowa</span>',present:'<span class="pill unv">już jest</span>',dup:'<span class="pill warn">powtórka</span>',error:'<span class="pill off">błąd</span>'};
+  const dash='<span class="muted">—</span>';
+  const vt=r=>r.valid_to==='2029-12-31'?'<span class="muted small">bez terminu</span>':r.valid_to?raw(r.valid_to):dash;
+  $('#impBox').innerHTML=`<div class="kv">
+    <div><b data-noi18n>${esc(imp.name)}</b>${p.sheets.length>1?` · <label class="small">arkusz <select data-noi18n onchange="impSheet(this.value)">${p.sheets.map((x,i)=>`<option value="${i}" ${i===p.sheet?'selected':''}>${esc(x)}</option>`).join('')}</select></label>`:''}</div>
+    <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:flex-end">
+      <label class="fld"><span class="lbl">Nagłówek</span><select id="impHeader" onchange="impSet()">${hdrOpt}</select></label>
+      ${IMP_FIELDS.map(([f,l])=>`<label class="fld"><span class="lbl">${l}${f==='card'?' *':''}</span><select id="impCol_${f}" onchange="impSet()">${colOpt(f)}</select></label>`).join('')}
+    </div>
+    ${p.problem?'<div class="small" style="color:var(--err);margin-top:8px">'+esc(p.problem)+'</div>':`
+    <div class="small" style="margin-top:10px">Osób w pliku: <b>${p.rows.length}</b> · nowych kart: <b>${c.new}</b> · już w kontrolerze: <b>${c.present}</b>${c.dup?' · powtórek: <b>'+c.dup+'</b>':''}${c.error?' · <span style="color:var(--err)">błędnych: <b>'+c.error+'</b></span>':''}${c.dates?' · z datą ważności: <b>'+c.dates+'</b>':''}</div>
+    ${p.new_depts.length?'<div class="small" style="margin-top:4px">Nowe działy: <b data-noi18n>'+p.new_depts.map(esc).join(', ')+'</b></div>':''}
+    ${p.big||p.printed?`<div class="small" style="margin-top:6px">${p.printed?'':'<span style="color:var(--warn)">Numerów większych niż 65535: <b>'+p.big+'</b>.</span> <span>Jeśli to numery z logu przejść albo z innego kontrolera, są poprawne. Jeśli to numery nadrukowane na kartach, kontroler zobaczy je pod innymi numerami - zaznacz przeliczenie (sprawdź najpierw jedną kartę w „Numer na karcie a numer w kontrolerze”).</span>'}
+      <label style="display:flex;gap:6px;margin-top:4px;align-items:center"><input type="checkbox" ${p.printed?'checked':''} onchange="imp.printed=this.checked;impRefresh()">
+      Numery w pliku to numery nadrukowane na kartach - przelicz na numery widziane przez kontroler</label></div>`:''}
+    ${p.udp?'':'<div class="small" style="color:var(--warn);margin-top:4px">Kanał UDP 60000 kontrolera nie odpowiada - daty ważności mogą się nie zapisać.</div>'}
+    <div class="tw" style="max-height:360px;overflow:auto;margin-top:8px"><table><thead><tr>
+      <th>Wiersz</th><th>Nr karty</th><th>Nazwa</th><th>Dział</th><th>Ważna od</th><th>Ważna do</th><th>Stan</th><th>Uwaga</th></tr></thead><tbody>
+      ${p.rows.map(r=>`<tr><td class="muted">${r.row}</td><td>${r.card?(r.status==='error'?raw(r.card):cardCell(r.card)):dash}</td>
+        <td>${r.name?raw(r.name):'<span class="muted">bez nazwy</span>'}${r.rename?'<br><span class="muted small">w kontrolerze: '+(r.ctrl_name?raw(r.ctrl_name):'bez nazwy')+'</span>':''}</td>
+        <td>${r.dept?raw(r.dept)+(r.dept_new?' <span class="pill unv">nowy</span>':''):dash}</td>
+        <td>${r.valid_from?raw(r.valid_from):dash}</td><td>${vt(r)}</td><td>${st[r.status]||''}</td><td class="small muted">${esc(r.note)}</td></tr>`).join('')}</tbody></table></div>
+    ${c.rename?`<label class="small" style="display:flex;gap:6px;margin-top:8px;align-items:center"><input type="checkbox" id="impRename">
+      Zmień nazwy w kontrolerze na te z pliku (inna nazwa: ${c.rename} os.)</label>`:''}
+    ${c.error?'<div class="small" style="color:var(--warn);margin-top:6px">Wiersze z błędem będą pominięte - popraw je w pliku i wybierz go ponownie.</div>':''}`}
+    <div class="row" style="margin-top:10px">
+      ${p.problem?'':`<button class="btn" onclick="impRun(this)" ${n?'':'disabled'}>${n?'Importuj '+n+' os.':'Nie ma nic do zmiany'}</button>`}
+      <button class="btn ghost" onclick="impClose()">Anuluj</button></div></div>`;}
+async function impRun(b){b.disabled=true;
+  try{renderImp(await api('/api/import',impForm({rename:$('#impRename')&&$('#impRename').checked?'1':'0'})));}
+  catch(e){b.disabled=false;toast('Błąd: '+e.message,'err');}}
+function renderImp(s){const box=$('#impBox');box.hidden=false;$('#impPick').disabled=!!s.running;
+  if(s.running){if(!impPoll)impPoll=setInterval(async()=>{try{renderImp(await api('/api/import'));}catch(e){}},1000);
+    box.innerHTML='<div class="kv"><span class="spin"></span> Import z pliku: '+Math.min(s.done+1,s.total)+' z '+s.total
+      +(s.current?' ('+esc(s.current)+')':'')+' - nie rozłączaj kontrolera.</div>';return;}
+  clearInterval(impPoll);impPoll=null;
+  const l=['dodano nowych kart: <b>'+s.added+'</b>'];
+  if(s.depts_created)l.push('utworzono działów: <b>'+s.depts_created+'</b>');
+  if(s.assigned)l.push('przypisano do działów: <b>'+s.assigned+'</b> os.');
+  if(s.dated)l.push('ustawiono ważność: <b>'+s.dated+'</b>');
+  if(s.renamed)l.push('zmieniono nazwy: <b>'+s.renamed+'</b>');
+  box.innerHTML=`<div class="kv">${s.stopped?'<b style="color:var(--err)">Import przerwany: '+esc(s.stopped)+'</b>'
+      :'<b style="color:var(--ok)">Import zakończony</b>'}${s.file?' <span class="muted small" data-noi18n>· '+esc(s.file)+'</span>':''}
+    <div class="small" style="margin-top:4px">${l.map(x=>'<span>'+x+'</span>').join(' · ')}</div>
+    ${s.failed.length?'<div class="small" style="color:var(--warn);margin-top:6px">Problemy:<br>'
+      +s.failed.map(f=>(f.name?'<span data-noi18n>'+esc(f.name)+'</span> - ':'')+'<span>'+esc('karta '+f.card+': '+f.error)+'</span>').join('<br>')+'</div>':''}
+    ${s.warning?'<div class="small" style="color:var(--warn);margin-top:6px">'+esc(s.warning)+'</div>':''}
+    <div class="row" style="margin-top:10px"><button class="btn ghost" onclick="impClose()">Zamknij</button></div></div>`;
+  imp=null;loadUsers();loadPeople();
+  toast(s.stopped?'Import przerwany':'Import zakończony - nowych kart: '+s.added,s.stopped?'err':'ok');}
+async function impResume(){try{const s=await api('/api/import');if(s.running)renderImp(s);}catch(e){}}
 function isoDay(off){const d=new Date();d.setDate(d.getDate()+off);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function vQuick(days){if(!days){$('#userDlgFrom').value='';$('#userDlgTo').value='';return;}
   if(!$('#userDlgFrom').value||$('#userDlgFrom').value>isoDay(0))$('#userDlgFrom').value=isoDay(0);$('#userDlgTo').value=isoDay(days);}

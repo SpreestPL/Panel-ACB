@@ -200,6 +200,32 @@ Uwagi:
 
 ## Funkcje
 
+### Nowe w 2.15.0
+
+- **Import pracowników z pliku Excel** (zakładka „Pracownicy i karty” → „Import pracowników z pliku Excel”) — dla
+  klientów, którzy przechodzą z innego systemu i chcą od razu mieć w kontrolerze wszystkie karty z nazwiskami,
+  działami i ważnością. Plik **.xlsx** albo **CSV** (średnik, przecinek albo tabulator; UTF-8, UTF-16 i Windows-1250
+  z polskiego Excela), jedna osoba w wierszu. Panel czyta arkusz sam (`zipfile` + XML, bez dodatkowych bibliotek),
+  także daty zapisane jako komórki daty Excela.
+  - **Kolumny** rozpoznaje po nagłówkach (`_imp_detect`): numer karty; „Pracownik” / „Imię i nazwisko” albo osobno
+    „Imię” i „Nazwisko”; „Dział”; „Ważna od”, „Ważna do” / „Data ważności”. Nagłówek nie musi być w pierwszym wierszu
+    (tytuł nad tabelą nie przeszkadza), a plik z eksportu CSV panelu (2.14.0) w każdym języku też się nadaje. Bez
+    nagłówka numer karty to kolumna z samymi cyframi. W podglądzie można wskazać arkusz, wiersz nagłówka i kolumny.
+  - **Podgląd przed zapisem**: każda osoba ze stanem *nowa* / *już jest* / *powtórka* / *błąd* i uwagą, liczba nowych
+    działów, kart z datą ważności i kart z inną nazwą w kontrolerze. Wiersze z błędem (zły numer, nieczytelna data,
+    „do” przed „od”) są pomijane; numer w postaci wykładniczej z Excela (zgubione cyfry) to błąd, a zapis
+    „kod obiektu,numer” (045,12345) panel zamienia sam. Opcja „numery nadrukowane na kartach” przelicza je na numery
+    widziane przez kontroler (Wiegand-26, jak w „Numer na karcie a numer w kontrolerze”).
+  - **Import** w tle z postępem (tym samym przebiegiem co „Dodaj wiele kart naraz” — `_cards_run`): tworzy brakujące
+    działy, dodaje nowe karty (dostęp do wszystkich drzwi), zapisuje daty ważności (UDP), przypisuje działy. Karty, które
+    już są w kontrolerze, nie są dodawane drugi raz — dostają dział i daty z pliku, a nazwę z pliku tylko po zaznaczeniu
+    „Zmień nazwy w kontrolerze”. Osoby bez działu w pliku mogą trafić do działu wybranego nad importem. Ponowny import
+    tego samego pliku niczego nie zmienia. Najwyżej 2000 osób w pliku. Wpis w dzienniku działań.
+  - **Wzór pliku** („⬇️ Wzór pliku (Excel)”): arkusz z nagłówkami w języku panelu i kolumną numerów w formacie
+    „Tekst”. Przykład z fikcyjnymi danymi demo: [docs/przyklad-importu-pracownikow.xlsx](docs/przyklad-importu-pracownikow.xlsx).
+  - Sprawdzone na atrapie kontrolera (pliki z Excela/openpyxl, CSV z polskiego Excela, plik eksportu panelu) i w
+    symulowanej przeglądarce w 3 językach — nie na sprzęcie i nie w prawdziwym Excelu.
+
 ### Nowe w 2.14.0
 
 - **Eksport listy pracowników do CSV** (zakładka „Pracownicy i karty” → „Użytkownicy” → „⬇️ Eksport CSV”), na wzór
