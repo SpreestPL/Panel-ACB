@@ -200,6 +200,31 @@ Uwagi:
 
 ## Funkcje
 
+### Nowe w 2.13.0
+
+- **Kody wyjść z szyfratora** (zakładka „Hasła i Super Card”, karta „Kody wyjść z szyfratora”): pracownik wpisuje
+  na klawiaturze czytnika kod, np. **31**, i zaraz potem przykłada swoją kartę lub brelok. Panel oznacza to odbicie
+  nazwą kodu (np. „Wyjście służbowe”), a odstęp od takiego wyjścia do powrotu tego samego dnia pokazuje w raporcie
+  czasu pracy jako ⌨️ osobną pozycję — wliczoną do czasu pracy albo nie (ustawienie per kod). Kontroler sam niczego
+  nie łączy: panel paruje wpisy logu (`code_marks()`) — kod z pierwszym odbiciem przyjętej karty na tych samych
+  drzwiach i tym samym czytniku (gdy oba są znane) w ciągu „czasu na przyłożenie karty” (domyślnie 20 s, 5–120 s).
+  Kilka kodów przed jednym odbiciem — liczy się ostatni. Ile kodów da się rozpoznać, zależy od szyfratora:
+  - **szyfr jako identyfikator karty** (klawiatura wysyła cyfry przez Wiegand jak numer karty): kontroler odrzuca kod
+    jak nieznaną kartę i zapisuje go w logu z numerem równym kodowi. Kodów może być **dowolnie wiele**, kod nie otwiera
+    drzwi. Lista kodów jest wspólna dla wszystkich kontrolerów; kod nie może być numerem karty (panel sprawdza spis kart
+    i karty połączonych kontrolerów), zera na początku kontroler pomija (031 = 31).
+  - **szyfr jako hasło** (klawiatura wysyła cyfry jako hasło otwarcia): log ma tylko „otwarcie hasłem” bez wpisanych
+    cyfr, a błędnych haseł nie ma w ogóle. Na jednych drzwiach panel rozpozna więc **jeden** taki kod — każde poprawne
+    hasło na zaznaczonych drzwiach — i kod **przy okazji otwiera drzwi**. Sam kod zapisuje się jako zwykłe hasło
+    otwarcia drzwi; ustawienie dotyczy jednego kontrolera.
+  - Raport: znacznik ⌨️ przy wyjściu, linia „⌨️ Wyjście służbowe 11:00–13:00 (2 h 00 min) - wliczone do czasu pracy”,
+    suma w kolumnie nadgodzin, CSV i karta miesięczna do druku. Wyjście z kodem bez powrotu tego dnia jest oznaczone,
+    ale czasu po nim panel nie liczy.
+  - Log przejść: wpis kodu („⌨️ kod z szyfratora”, z osobą, której odbicie po nim nastąpiło, albo „bez odbicia
+    karty”) i odbicie z nazwą kodu. Podgląd na żywo: „kod 31 - Wyjście służbowe: czeka na odbicie karty”, potem
+    „wyjście · Wyjście służbowe”. Kod nie jest odmową: nie wywołuje powiadomień o nieznanej karcie ani o powtórnych
+    odmowach i nie trafia do „Weź z ostatniej odmowy” przy dodawaniu karty.
+
 ### Nowe w 2.12.1
 
 - **Skan sieci znajduje ACB-001 z chińskim interfejsem „门禁专家”** (firmware V6.62.51215, strona w wersji na telefon).
@@ -577,6 +602,9 @@ wejścia to uwagi ❓, nieliczone; dzisiejsze wejście bez wyjścia = „w środ
 Opcja miejsca „wszystkie zaznaczone drzwi razem” pozwala wejść jednymi drzwiami i wyjść drugimi (ACB-002).
 Od 2.12.0 odstępy między pobytami jednego dnia (`day_breaks()`) to przerwy (do `work.break_max` minut, per dział
 `depts.<id>.break_max`; przy `work.break_paid` wliczane do czasu) albo wyjścia w trakcie dnia (dłuższe, nieliczone).
+Od 2.13.0 odstęp po wyjściu poprzedzonym kodem z szyfratora to rodzaj `code` bez względu na długość (wliczany przy
+kodzie z `paid`). Kody są w `settings` pod kluczem `exit_codes`: `window` (s), `codes` (`[{code, name, paid}]`, szyfr
+jako numer karty, wspólne) i `passwords` (`{ctrl_key: {"nr drzwi": {name, paid}}}`, szyfr jako hasło).
 
 ## Obsługiwane modele
 
@@ -722,6 +750,12 @@ w `.1`). Ścieżkę zmienia `ACS_DEVICE_LOG`.
 - Katalog danych zawiera hasła zapisanych kontrolerów, numery kart, nazwiska i kopie — chroń go.
 
 ## Do sprawdzenia na sprzęcie
+
+- Kody wyjść z szyfratora (2.13.0) na żywo: kod jako numer karty (klawiatura w trybie Wiegand-26) i kod jako hasło
+  (klawiatura 4/8 bit) — oba z odbiciem breloka na tym samym czytniku. Czy klawiatura w trybie „numer karty” wymaga
+  zatwierdzenia klawiszem # i co robi z zerem na początku. Na sprzęcie (2026-12-18, ACB-001) sprawdzone
+  tylko to, że oba rodzaje wpisów trafiają do logu (patrz `docs/PROTOCOL.md`); parowanie — na atrapie
+  (50 testów + interfejs w jsdom po polsku, angielsku i węgiersku).
 
 - Zmiana numeru karty (2.9.0) na ACB-004: kopia uprawnienia (`0x50`) dla karty dodanej chwilę wcześniej stroną WWW,
   usunięcie starej, „Weź z ostatniej odmowy”. Sprawdzone na atrapie czterodrzwiowej (29 testów API + interfejs w jsdom).

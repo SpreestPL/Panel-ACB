@@ -76,7 +76,7 @@ from urllib.parse import urlparse, parse_qs, urlencode
 import http.client
 
 
-APP_VERSION = "2.12.1"
+APP_VERSION = "2.13.0"
 
 # Języki interfejsu. Tłumaczenia (translations.json obok programu) są kluczowane polskim tekstem;
 # {0}, {1}… w kluczu to fragment zmienny. Interfejs tłumaczy w przeglądarce (I18N_JS) teksty strony,
@@ -542,6 +542,7 @@ WG_REASON_UNKNOWN_CARD = 18
 WG_EVENT_DOOR = 2           # typ zdarzenia drzwi/przycisku
 WG_REASON_DOOR_OPEN = 23
 WG_REASON_DOOR_CLOSED = 24
+WG_REASON_PASSWORD = 25     # otwarcie hasłem z klawiatury (typ 2, bez numeru karty ani wpisanych cyfr)
 
 
 def wg_event(d):
@@ -2563,6 +2564,10 @@ SETTINGS_DEFAULTS = {
              # break_paid - przerwa wliczana do czasu pracy; toggle_reset - od tej godziny pierwsze odbicie na
              # drzwiach z odbiciami naprzemiennymi zawsze zaczyna pracę (zapomniane wyjście nie odwraca kolejnych dni)
              "break_max": 30, "break_paid": False, "toggle_reset": "04:00"},
+    # 2.13.0: kody wyjść z szyfratora (patrz EXIT_CODE_WINDOW): codes - szyfr jako numer karty, wspólne dla
+    # wszystkich kontrolerów [{code, name, paid}]; passwords - szyfr jako hasło otwarcia, per kontroler i drzwi
+    # {ctrl_key: {"nr drzwi": {name, paid}}}; window - ile sekund po kodzie czeka się na odbicie karty
+    "exit_codes": {"window": 20, "codes": [], "passwords": {}},
     "maintenance": {"clock_sync": True, "clock_max_drift": 5, "clock_check_hours": 6,
                     "backup": True, "backup_time": "02:30", "backup_keep": 14},
     "notify": {"email": {"enabled": False, "host": "", "port": 587, "security": "starttls", "user": "",
@@ -3147,8 +3152,9 @@ def card_last_denied():
     except (ControllerError, OSError) as e:
         raise ControllerError(f"Nie odczytano zdarzeń kontrolera (kanał UDP 60000): {e}")
     cards = _cards_now(c, max_age=0) or set()
+    codes = exit_card_codes()            # kod z szyfratora wpisany jako numer karty to nie nowa karta
     for e in evs:
-        if e["type"] != WG_EVENT_SWIPE or e["granted"] or e["time"] is None:
+        if e["type"] != WG_EVENT_SWIPE or e["granted"] or e["time"] is None or card_key(e["card"]) in codes:
             continue
         age = (clock - e["time"]).total_seconds()
         if age > CARD_PICK_MAX_AGE:
@@ -4218,7 +4224,24 @@ def log_local(q):
     for r in rows:
         if r["reader"] == "toggle":
             r["toggle"] = marks.get((r["card"], r["time"], r["record"]), "")
-    denied = [r for r in rows if r["card"] and not r["granted"] and not r["passed"]]
+    # kody z szyfratora: wpis kodu (z osobą, której odbicie po nim nastąpiło) i odbicie oznaczone kodem.
+    # Zapas o okno kodu w przód - kod z końca strony mógł połączyć się z odbiciem z poprzedniej strony.
+    if rows:
+        ccfg = setting("exit_codes")
+        until = (datetime.datetime.strptime(rows[0]["time"], "%Y-%m-%d %H:%M:%S")
+                 + datetime.timedelta(seconds=exit_code_window(ccfg))).strftime("%Y-%m-%d %H:%M:%S")
+        with db() as con:
+            cmarks, ccodes = code_marks(con, key, rows[-1]["time"], until, ccfg)
+            people = _people_map(con) if ccodes else {}
+        for r in rows:
+            m = cmarks.get((r["card"], r["time"], r["record"]))
+            if m:
+                r["code_mark"] = {"code": m["code"], "name": m["name"]}
+            e = ccodes.get((r["record"], r["time"]))
+            if e:
+                p = people.get(e["card"]) or {}
+                r["code_entry"] = {"code": e["code"], "name": e["name"], "card": e["card"], "person": p.get("name", "")}
+    denied = [r for r in rows if r["card"] and not r["granted"] and not r["passed"] and not r.get("code_entry")]
     # listę kart czytamy tylko wtedy, gdy na stronie jest odmowa, przy której ma to znaczenie
     cards = _cards_now(c) if any(r["reason"] in DENY_NOT_STORED or not r["reason"] for r in denied) else None
     for r in denied:
@@ -4355,7 +4378,8 @@ def work_sessions(events, now, reset_min=240, marks=None):
 
 def day_breaks(sessions, break_max):
     """Odstępy między kolejnymi zamkniętymi pobytami jednego dnia (sessions jak w raporcie, rosnąco):
-    do break_max sekund - przerwa (np. lunch: wyjście 11:30, powrót 12:00), dłuższe - wyjście w trakcie dnia."""
+    do break_max sekund - przerwa (np. lunch: wyjście 11:30, powrót 12:00), dłuższe - wyjście w trakcie dnia.
+    Wyjście poprzedzone kodem z szyfratora (pobyt z kluczem "code") daje odstęp "code" bez względu na długość."""
     out = []
     for a, b in zip(sessions, sessions[1:]):
         if a["state"] != "ok" or not a["out"]:
@@ -4363,6 +4387,10 @@ def day_breaks(sessions, break_max):
         gap = int((datetime.datetime.strptime(b["in"], "%Y-%m-%d %H:%M:%S") -
                    datetime.datetime.strptime(a["out"], "%Y-%m-%d %H:%M:%S")).total_seconds())
         if gap <= 0:
+            continue
+        if a.get("code"):
+            out.append({"from": a["out"], "to": b["in"], "seconds": gap, "kind": "code",
+                        "name": a["code"]["name"], "code": a["code"]["code"], "paid": a["code"]["paid"]})
             continue
         out.append({"from": a["out"], "to": b["in"], "seconds": gap,
                     "kind": "break" if break_max and gap <= break_max else "away"})
@@ -4461,6 +4489,9 @@ def worktime(q, c=None):
         people = _people_map(con)
         names = _log_names(con, key)
         alias = card_aliases(con)
+        # wyjścia poprzedzone kodem z szyfratora (np. wyjście służbowe): (karta po wymianach, czas) -> kod
+        cmarks, _ = code_marks(con, key, f"{(d_from - one).isoformat()} 00:00:00", f"{(d_to + one).isoformat()} 23:59:59")
+    coded = {(alias.get(k[0], k[0]), k[1]): v for k, v in cmarks.items()}
     events += [(r["card"], r["time"], r["reader"], r, 0) for r in corr]
     # wymienione karty: odbicia starej karty liczą się osobie z nową kartą
     events = [(alias.get(e[0], e[0]),) + tuple(e[1:]) for e in events]
@@ -4490,11 +4521,14 @@ def worktime(q, c=None):
             sec = int((s_["end"] - s_["start"]).total_seconds()) if s_["end"] else 0
             d = day(s_["start"])
             d["seconds"] += sec
-            d["sessions"].append({"in": s_["start"].strftime("%Y-%m-%d %H:%M:%S"),
-                                  "out": s_["end"].strftime("%Y-%m-%d %H:%M:%S") if s_["end"] else "",
-                                  "seconds": sec, "state": s_["state"],
-                                  "manual": [{"id": m["id"], "time": m["time"], "reader": m["reader"], "note": m["note"],
-                                              "login": m["login"]} for m in s_["manual"]]})
+            out_t = s_["end"].strftime("%Y-%m-%d %H:%M:%S") if s_["end"] else ""
+            item = {"in": s_["start"].strftime("%Y-%m-%d %H:%M:%S"), "out": out_t, "seconds": sec, "state": s_["state"],
+                    "manual": [{"id": m["id"], "time": m["time"], "reader": m["reader"], "note": m["note"],
+                                "login": m["login"]} for m in s_["manual"]]}
+            code = coded.get((card_no, out_t)) if s_["state"] == "ok" else None
+            if code:
+                item["code"] = {"code": code["code"], "name": code["name"], "paid": code["paid"]}
+            d["sessions"].append(item)
         for t in stray:
             if d_from <= t.date() <= d_to:
                 day(t)["stray"].append(t.strftime("%Y-%m-%d %H:%M:%S"))
@@ -4520,7 +4554,7 @@ def worktime(q, c=None):
         break_paid = bool(wcfg.get("break_paid"))
         sess = [s_ for d in r["days"] for s_ in d["sessions"]]
         by_day = {d["date"]: d for d in r["days"]}
-        overtime = late_count = late_min = breaks_total = 0
+        overtime = late_count = late_min = breaks_total = code_paid = code_unpaid = 0
         for d in r["days"]:
             # przerwa: wyjście i powrót tego samego dnia w ciągu break_max - przy break_paid wliczana do czasu pracy
             d["breaks"] = day_breaks(d["sessions"], break_max)
@@ -4528,6 +4562,11 @@ def worktime(q, c=None):
             if break_paid:
                 d["seconds"] += d["break_seconds"]
             breaks_total += d["break_seconds"]
+            # wyjście z kodem (np. służbowe): odstęp do powrotu wliczany, gdy kod ma „liczyć jako czas pracy”
+            d["code_seconds"] = sum(b["seconds"] for b in d["breaks"] if b["kind"] == "code" and b["paid"])
+            d["seconds"] += d["code_seconds"]
+            code_paid += d["code_seconds"]
+            code_unpaid += sum(b["seconds"] for b in d["breaks"] if b["kind"] == "code" and not b["paid"])
             dd = datetime.date.fromisoformat(d["date"])
             d["free"] = free.get(dd) or ("weekend" if dd.weekday() >= 5 else "")
             d["overtime"] = d["seconds"] if d["free"] else max(0, d["seconds"] - norm) if norm else 0
@@ -4552,7 +4591,8 @@ def worktime(q, c=None):
                  inside=any(s_["state"] == "ongoing" for s_ in sess), corrections=sum(len(s_["manual"]) for s_ in sess),
                  norm_seconds=norm_total, balance=seconds - norm_total if norm else None, overtime=overtime,
                  late_count=late_count, late_minutes=late_min, absent=absent, shift_start=shift_start,
-                 norm_day=norm, break_seconds=breaks_total, break_max=break_max, break_paid=break_paid)
+                 norm_day=norm, break_seconds=breaks_total, break_max=break_max, break_paid=break_paid,
+                 code_seconds=code_paid, code_unpaid_seconds=code_unpaid)
         rows.append(r)
     rows.sort(key=lambda r: ((r["dept"] or "~").lower(), (r["name"] or "~").lower(), r["card"]))
     return {"from": d_from.isoformat(), "to": d_to.isoformat(), "doors": doors, "rows": rows,
@@ -4582,6 +4622,8 @@ def worktime_csv(q):
         for d in r["days"]:
             for s_ in d["sessions"]:
                 extra = [notes.get(s_["state"], "")] + [_tr(f"korekta ({m['login']}): {m['note']}") for m in s_["manual"]]
+                if s_.get("code"):
+                    extra.append(_tr(f"wyjście z kodem: {s_['code']['name']}"))
                 if d.get("late"):
                     extra.append(_tr(f"spóźnienie {d['late']} min"))
                 w.writerow(base + [d["date"], s_["in"][11:], s_["out"][11:],
@@ -4589,14 +4631,22 @@ def worktime_csv(q):
             for t in d["stray"]:
                 w.writerow(base + [d["date"], "", t[11:], "", "", _tr("brak odbicia przy wejściu - nie liczone")])
             for b in d.get("breaks", []):
-                paid = b["kind"] == "break" and r.get("break_paid")
+                if b["kind"] == "code":
+                    paid = b["paid"]
+                    what = _tr(f"{b['name']} - wliczone do czasu pracy" if paid else f"{b['name']} - nie wliczone")
+                else:
+                    paid = b["kind"] == "break" and r.get("break_paid")
+                    what = _tr("przerwa - wliczona do czasu pracy" if paid else "przerwa - nie wliczona"
+                               if b["kind"] == "break" else "wyjście w trakcie dnia - nie liczone")
                 w.writerow(base + [d["date"], b["from"][11:], b["to"][11:], _hm(b["seconds"]) if paid else "",
-                                   b["seconds"] // 60 if paid else "",
-                                   _tr("przerwa - wliczona do czasu pracy" if paid else "przerwa - nie wliczona"
-                                       if b["kind"] == "break" else "wyjście w trakcie dnia - nie liczone")])
+                                   b["seconds"] // 60 if paid else "", what])
         summary = [f"dni z pracą: {r['days_worked']}", f"nadgodziny: {_hm(r['overtime'])}"]
         if r.get("break_seconds"):
             summary.append(f"przerwy: {_hm(r['break_seconds'])}" + (" (wliczone)" if r.get("break_paid") else ""))
+        if r.get("code_seconds"):
+            summary.append(f"wyjścia z kodem wliczone: {_hm(r['code_seconds'])}")
+        if r.get("code_unpaid_seconds"):
+            summary.append(f"wyjścia z kodem nie wliczone: {_hm(r['code_unpaid_seconds'])}")
         if r["balance"] is not None:
             summary += [f"norma: {_hm(r['norm_seconds'])}", f"saldo: {_hm(r['balance'])}"]
         if r["late_count"]:
@@ -4681,6 +4731,190 @@ def work_settings_save(raw):
     return dict(work_settings(), ok=True)
 
 
+# -- kody wyjść z szyfratora (2.13.0) --
+# Pracownik wpisuje na klawiaturze czytnika kod (np. 31) i zaraz potem przykłada brelok: panel oznacza to odbicie
+# nazwą kodu (np. „wyjście służbowe”), a czas od takiego wyjścia do powrotu tego samego dnia liczy osobno - wliczony
+# do czasu pracy albo nie. Kontroler sam nic nie łączy - panel paruje wpisy logu. Dwa rodzaje szyfratorów
+# (sprzęt 2026-12-18, ACB-001):
+#   - szyfr jako numer karty (Wiegand-26): kontroler odrzuca kod jak nieznaną kartę i zapisuje go w logu z numerem
+#     równym kodowi (wpisane 35, 123, 1234, 6789 -> odmowy kod 6 dla „kart” 35, 123, 1234, 6789). Kodów może być
+#     dowolnie wiele, kod nie otwiera drzwi.
+#   - szyfr jako hasło otwarcia (klawisze 4/8 bit): log ma tylko „otwarcie hasłem” (typ 2, powód 25) z drzwiami
+#     i czytnikiem, bez wpisanych cyfr, a błędne hasło nie trafia do logu w ogóle (ACB-002, 2026-09-17). Na jednych
+#     drzwiach panel rozpozna więc jeden taki kod - każde poprawne hasło na tych drzwiach - i kod otwiera przy okazji
+#     drzwi.
+# Kod łączy się z pierwszym odbiciem przyjętej karty na tych samych drzwiach (i tym samym czytniku, gdy oba są znane)
+# w ciągu `window` sekund; kilka kodów przed jednym odbiciem - liczy się ostatni.
+EXIT_CODE_WINDOW_MIN, EXIT_CODE_WINDOW_MAX = 5, 120
+EXIT_CODE_NAME = "Wyjście służbowe"
+EXIT_CODE_MAX_DIGITS = 8
+PWD_OPEN_SQL = "status LIKE 'Super Password%'"      # otwarcie hasłem w kopii logu (strona WWW)
+
+
+def _code_entry(e, code=""):
+    return {"code": code, "name": str(e.get("name") or EXIT_CODE_NAME)[:40], "paid": bool(e.get("paid"))}
+
+
+def exit_card_codes(cfg=None):
+    """Kody wpisywane jako numer karty: {numer w logu: {code, name, paid}}."""
+    cfg = cfg or setting("exit_codes")
+    out = {}
+    for e in cfg.get("codes") or []:
+        if isinstance(e, dict) and card_key(str(e.get("code") or "")):
+            k = card_key(str(e["code"]))
+            out[k] = _code_entry(e, k)
+    return out
+
+
+def exit_pwd_doors(key, cfg=None):
+    """Drzwi kontrolera, na których otwarcie hasłem oznacza kod: {nr drzwi: {code: '', name, paid}}."""
+    cfg = cfg or setting("exit_codes")
+    out = {}
+    for d, e in ((cfg.get("passwords") or {}).get(key) or {}).items():
+        if str(d).isdigit() and isinstance(e, dict):
+            out[int(d)] = _code_entry(e)
+    return out
+
+
+def exit_code_window(cfg=None):
+    try:
+        w = int((cfg or setting("exit_codes")).get("window") or 20)
+    except (TypeError, ValueError):
+        w = 20
+    return max(EXIT_CODE_WINDOW_MIN, min(EXIT_CODE_WINDOW_MAX, w))
+
+
+def code_marks(con, key, since, until, cfg=None):
+    """Paruje kody z szyfratora z odbiciami kart w logu kontrolera `key` (kopia logu + zdarzenia na żywo).
+    Zwraca (marks, codes): marks {(karta, czas, rekord): kod} - odbicia przyjętych kart poprzedzone kodem;
+    codes {(rekord, czas): {**kod, "card": karta, z którą połączono kod, albo ""}} - same wpisy kodów (do logu)."""
+    cfg = cfg or setting("exit_codes")
+    cards, pwd = exit_card_codes(cfg), exit_pwd_doors(key, cfg)
+    if not cards and not pwd:
+        return {}, {}
+    win = exit_code_window(cfg)
+    fmt = "%Y-%m-%d %H:%M:%S"
+    try:
+        lo = (datetime.datetime.strptime(since, fmt) - datetime.timedelta(seconds=win)).strftime(fmt)
+    except ValueError:
+        lo = since
+    until = until or "9999-12-31 23:59:59"
+    evs = {}
+    for r in con.execute(
+            f"SELECT s.record, s.time, s.card, s.door, s.reader, s.granted OR {PASSED_SQL} AS ok, "
+            f"s.{PWD_OPEN_SQL} AS pwd FROM swipes s WHERE s.ctrl = ? AND s.time >= ? AND s.time <= ? "
+            f"AND (s.card <> '' OR s.{PWD_OPEN_SQL})", (key, lo, until)):
+        evs[(r["record"], r["time"])] = {"card": r["card"], "door": r["door"], "ok": bool(r["ok"]), "pwd": bool(r["pwd"]),
+                                         "reader": r["reader"] if r["reader"] in ("in", "out") else ""}
+    for r in con.execute("SELECT record, time, card, door, dir, granted, type, reason FROM live_events WHERE ctrl = ? "
+                         "AND time >= ? AND time <= ? AND (type = 1 AND card <> '' OR type = 2 AND reason = 25)",
+                         (key, lo, until)):
+        reader = {1: "in", 2: "out"}.get(r["dir"], "")
+        e = evs.get((r["record"], r["time"]))
+        if e is None:       # jeszcze nie ma go w kopii logu
+            evs[(r["record"], r["time"])] = {"card": r["card"], "door": r["door"], "ok": bool(r["granted"]),
+                                             "pwd": r["type"] == 2, "reader": reader}
+        elif not e["reader"]:
+            e["reader"] = reader        # strona WWW nie podaje czytnika przy otwarciu hasłem - UDP podaje
+    marks, codes, pending = {}, {}, []
+    for (rec, t), e in sorted(evs.items(), key=lambda x: (x[0][1], x[0][0])):
+        code = pwd.get(e["door"]) if e["pwd"] else cards.get(e["card"])
+        if code:
+            item = {"rec": rec, "time": t, "at": datetime.datetime.strptime(t, fmt), "door": e["door"],
+                    "reader": e["reader"], "code": code}
+            pending.append(item)
+            codes[(rec, t)] = dict(code, card="")
+            continue
+        if not e["ok"] or not e["card"] or e["pwd"]:
+            continue
+        at = datetime.datetime.strptime(t, fmt)
+        pending = [p for p in pending if 0 <= (at - p["at"]).total_seconds() <= win]
+        hit = [p for p in pending if p["door"] == e["door"]
+               and (not p["reader"] or not e["reader"] or p["reader"] == e["reader"])]
+        if hit:
+            p = hit[-1]
+            pending.remove(p)
+            marks[(e["card"], t, rec)] = dict(p["code"], code_time=p["time"])
+            codes[(p["rec"], p["time"])]["card"] = e["card"]
+    return marks, codes
+
+
+def exit_codes_state():
+    c = current_controller()
+    cfg = setting("exit_codes")
+    out = {"window": exit_code_window(cfg),
+           "codes": [dict(v) for _, v in sorted(exit_card_codes(cfg).items(), key=lambda x: (len(x[0]), x[0]))],
+           "doors": []}
+    if c is not None:
+        pwd = exit_pwd_doors(ctrl_key(c), cfg)
+        names = {d["n"]: d["name"] for d in c.info.get("doors_list", [])}
+        out["doors"] = [{"n": n, "name": names.get(n, ""), "on": n in pwd,
+                         "code_name": (pwd.get(n) or {}).get("name", EXIT_CODE_NAME), "paid": (pwd.get(n) or {}).get("paid", True)}
+                        for n in range(1, c.doors + 1)]
+    return out
+
+
+def exit_codes_save(raw):
+    """Zapis kodów: {window, codes: [{code, name, paid}], doors: [{n, on, code_name, paid}]} - drzwi dotyczą
+    aktywnego kontrolera, kody kart wszystkich."""
+    try:
+        new = json.loads(raw or "{}")
+        window = int(new.get("window") or 20)
+    except (ValueError, TypeError, AttributeError):
+        raise ControllerError("Nieprawidłowe ustawienia kodów")
+    if not EXIT_CODE_WINDOW_MIN <= window <= EXIT_CODE_WINDOW_MAX:
+        raise ControllerError(f"Czas na przyłożenie karty: od {EXIT_CODE_WINDOW_MIN} do {EXIT_CODE_WINDOW_MAX} s")
+    with db() as con:
+        known = {r[0] for r in con.execute("SELECT card FROM people")}
+    for k in list(_CARDS):
+        known |= set(_CARDS.get(k) or ())
+    codes, seen = [], set()
+    for e in new.get("codes") or []:
+        if not isinstance(e, dict):
+            continue
+        raw_code = re.sub(r"\s", "", str(e.get("code") or ""))
+        if not raw_code:
+            if str(e.get("name") or "").strip():
+                raise ControllerError(f"Podaj kod dla „{str(e['name']).strip()[:40]}” albo usuń ten wiersz")
+            continue
+        if not raw_code.isdigit() or len(raw_code) > EXIT_CODE_MAX_DIGITS:
+            raise ControllerError(f"Kod „{raw_code[:12]}”: same cyfry, najwyżej {EXIT_CODE_MAX_DIGITS}")
+        k = card_key(raw_code)
+        if k == "0":
+            raise ControllerError("Kod nie może składać się z samych zer")
+        if k in seen:
+            raise ControllerError(f"Kod {k} jest na liście dwa razy (zera na początku kontroler pomija)")
+        if k in known:
+            raise ControllerError(f"Kod {k} to numer karty zapisanej w panelu albo w kontrolerze - wybierz inny kod")
+        name = str(e.get("name") or "").strip()[:40]
+        if not name:
+            raise ControllerError(f"Podaj nazwę kodu {k}")
+        seen.add(k)
+        codes.append({"code": k, "name": name, "paid": bool(e.get("paid"))})
+    cfg = setting("exit_codes")
+    passwords = dict(cfg.get("passwords") or {})
+    c = current_controller()
+    if c is not None and isinstance(new.get("doors"), list):
+        doors = {}
+        for d in new["doors"]:
+            try:
+                n = int((d or {}).get("n"))
+            except (TypeError, ValueError):
+                continue
+            if not 1 <= n <= c.doors or not d.get("on"):
+                continue
+            name = str(d.get("code_name") or "").strip()[:40]
+            if not name:
+                raise ControllerError(f"Podaj nazwę kodu hasła na drzwiach #{n}")
+            doors[str(n)] = {"name": name, "paid": bool(d.get("paid"))}
+        if doors:
+            passwords[ctrl_key(c)] = doors
+        else:
+            passwords.pop(ctrl_key(c), None)
+    setting_save("exit_codes", {"window": window, "codes": codes, "passwords": passwords})
+    return dict(exit_codes_state(), ok=True, msg="Zapisano kody wyjść")
+
+
 # --- zdarzenia na żywo, obecni, powiadomienia -----------------------------------
 # Dla każdego połączonego kontrolera wątek co sekundę czyta stan (UDP 0x20) i nowe rekordy (0xB0): zapisuje je
 # w live_events, pokazuje na pulpicie i sprawdza reguły powiadomień. Log przejść ze strony WWW (swipes)
@@ -4745,16 +4979,50 @@ def _live_text(c, ev, card, roles=None):
     return event_text(ev, roles)
 
 
-def _live_public(c, ev, names, blocks, roles=None):
+def _live_code(st, ev, cards, pwd, win):
+    """Kod z szyfratora w podglądzie na żywo: ("code", kod) dla wpisu kodu, ("mark", kod) dla odbicia przyjętej
+    karty w ciągu `win` s po kodzie na tych samych drzwiach i czytniku, None dla pozostałych. Kody czekające na
+    odbicie trzyma stan podglądu kontrolera (st["codes"])."""
+    if not (cards or pwd) or ev["time"] is None:
+        return None
+    pend = st.setdefault("codes", [])
+    pend[:] = [p for p in pend if 0 <= (ev["time"] - p["at"]).total_seconds() <= win]
     card = card_key(ev["card"]) if ev["type"] == WG_EVENT_SWIPE else ""
-    p = names.get(card) or {}
+    if ev["type"] == WG_EVENT_SWIPE:
+        code = cards.get(card)
+    elif ev["type"] == WG_EVENT_DOOR and ev["reason"] == WG_REASON_PASSWORD:
+        code = pwd.get(ev["door"])
+    else:
+        return None
+    if code:
+        pend.append({"at": ev["time"], "door": ev["door"], "dir": ev["dir"], "code": code})
+        return ("code", code)
+    if ev["type"] != WG_EVENT_SWIPE or not ev["granted"] or not card:
+        return None
+    hit = [p for p in pend if p["door"] == ev["door"] and p["dir"] == ev["dir"]]
+    if not hit:
+        return None
+    pend.remove(hit[-1])
+    return ("mark", hit[-1]["code"])
+
+
+def _live_public(c, ev, names, blocks, roles=None, code=None):
+    card = card_key(ev["card"]) if ev["type"] == WG_EVENT_SWIPE else ""
     doors = {d["n"]: d["name"] for d in c.info.get("doors_list", [])}
+    kind, text = event_kind(ev, roles), _live_text(c, ev, card, roles)
+    if code and code[0] == "code":
+        # wpis kodu to nie karta ani odmowa - bez nazwy osoby, alertu i powiadomień o odmowach
+        kind, card = "code", ""
+        text = (f"kod {code[1]['code']} - {code[1]['name']}: czeka na odbicie karty" if code[1]["code"]
+                else f"hasło - {code[1]['name']}: czeka na odbicie karty")
+    elif code:
+        text += f" · {code[1]['name']}"
+    p = names.get(card) or {}
     return {"seq": next(_LIVE_SEQ), "ctrl": ctrl_key(c), "record": ev["record"],
             "time": ev["time"].strftime("%Y-%m-%d %H:%M:%S") if ev["time"] else "",
             "card": card, "name": p.get("name", ""), "dept": p.get("dept") or "", "door": ev["door"],
-            "door_name": doors.get(ev["door"], ""), "kind": event_kind(ev, roles),
-            "text": _live_text(c, ev, card, roles), "blocked": card in blocks,
-            "alert": event_kind(ev, roles) in ("denied", "alarm")}
+            "door_name": doors.get(ev["door"], ""), "kind": kind, "code": code[1]["name"] if code else "",
+            "text": text, "blocked": card in blocks, "alert": kind in ("denied", "alarm")}
 
 
 def _live_loop(c):
@@ -4792,10 +5060,12 @@ def _live_loop(c):
                         mk = {}
                     evs = [dict(e, toggle=mk.get((card_key(e["card"]), e["time"].strftime("%Y-%m-%d %H:%M:%S"),
                                                   e["record"]), "")) if e in tog else e for e in evs]
+                ccfg = setting("exit_codes")
+                ccards, cpwd, cwin = exit_card_codes(ccfg), exit_pwd_doors(key, ccfg), exit_code_window(ccfg)
                 for e in evs:
                     if e["time"] is None:
                         continue
-                    pub = _live_public(c, e, names, blocks, roles)
+                    pub = _live_public(c, e, names, blocks, roles, _live_code(st, e, ccards, cpwd, cwin))
                     with _LIVE_LOCK:
                         st["events"].append(pub)
                     notify_event(c, e, pub)
@@ -5471,8 +5741,13 @@ def print_worktime(q):
             if d["stray"]:
                 notes.append("brak wejścia")
             for b in d.get("breaks", []):
+                if b["kind"] == "code":
+                    notes.append(f"{b['name']} {b['from'][11:16]}-{b['to'][11:16]}" + (" (wliczone)" if b["paid"] else ""))
+                    continue
                 notes.append(f"{'przerwa' if b['kind'] == 'break' else 'wyjście'} {b['from'][11:16]}-{b['to'][11:16]}"
                              + (" (wliczona)" if b["kind"] == "break" and r.get("break_paid") else ""))
+            if d["sessions"] and d["sessions"][-1].get("code"):
+                notes.append(f"{d['sessions'][-1]['code']['name']} {d['sessions'][-1]['out'][11:16]} (bez powrotu)")
             ins = "<br>".join(s_["in"][11:16] for s_ in d["sessions"])
             outs = "<br>".join((s_["out"][11:16] if s_["state"] == "ok" else "…" if s_["state"] == "ongoing" else "?")
                                for s_ in d["sessions"])
@@ -5490,6 +5765,10 @@ def print_worktime(q):
             summary.append(f"Spóźnienia: <b>{r['late_count']}</b> ({r['late_minutes']} min)")
         if r.get("break_seconds"):
             summary.append(f"Przerwy: <b>{_hm(r['break_seconds'])}</b>" + (" (wliczone)" if r.get("break_paid") else ""))
+        if r.get("code_seconds"):
+            summary.append(f"Wyjścia z kodem wliczone: <b>{_hm(r['code_seconds'])}</b>")
+        if r.get("code_unpaid_seconds"):
+            summary.append(f"Wyjścia z kodem nie wliczone: <b>{_hm(r['code_unpaid_seconds'])}</b>")
         if r["absent"]:
             summary.append(f"Dni robocze bez odbić: <b>{len(r['absent'])}</b>")
         pages.append(
@@ -6265,6 +6544,7 @@ ROUTES_GET = {
     "/api/holidays/pl": (pl_holidays_public, "viewer"),
     "/api/worktime": (worktime, "viewer"),
     "/api/work/settings": (lambda q: work_settings(), "viewer"),
+    "/api/exitcodes": (lambda q: exit_codes_state(), "viewer"),
     "/api/codes": (lambda q: require_active().read_codes(), "admin"),
     "/api/user": (lambda q: require_active().user_detail(_b(q, "user_id"), _b(q, "card")), "viewer"),
     "/api/backup/restore": (lambda q: restore_state(), "admin"),
@@ -6333,6 +6613,7 @@ ROUTES_POST = {
     "/api/work/correction": (lambda b: correction_add(_b(b, "card"), _b(b, "time"), _b(b, "reader"), _b(b, "note")), "operator"),
     "/api/work/correction/delete": (lambda b: correction_delete(_b(b, "id")), "operator"),
     "/api/work/settings": (lambda b: work_settings_save(_b(b, "settings")), "admin"),
+    "/api/exitcodes": (lambda b: exit_codes_save(_b(b, "settings")), "admin"),
     "/api/me/password": (lambda b: own_password(_b(b, "old"), _b(b, "new")), "viewer"),
     "/api/panel/users/save": (lambda b: panel_user_save(_b(b, "id"), _b(b, "login"), _b(b, "name"), _b(b, "role"),
                                                         _b(b, "pwd"), _b(b, "active") == "1"), "admin"),
@@ -6355,6 +6636,16 @@ ONLINE_ONLY = {"/api/live": "live", "/api/doors/open": "doors",
 
 def _door_txt(b):
     return f"drzwi #{_b(b, 'door', '1')}"
+
+
+def _exit_codes_txt(raw):
+    with contextlib.suppress(Exception):
+        v = json.loads(raw or "{}")
+        codes = [f"{e.get('code')} = {e.get('name')}" + (" (czas pracy)" if e.get("paid") else "")
+                 for e in v.get("codes") or [] if str(e.get("code") or "").strip()]
+        doors = [f"hasło na drzwiach #{d.get('n')} = {d.get('code_name')}" for d in v.get("doors") or [] if d.get("on")]
+        return "; ".join(codes + doors) or "brak kodów"
+    return ""
 
 
 def _dept_txt(b):
@@ -6430,6 +6721,7 @@ AUDIT_POST = {
                                                               f"„{_b(b, 'note')}”"),
     "/api/work/correction/delete": ("Usunięcie korekty czasu pracy", lambda b: f"korekta {_b(b, 'id')}"),
     "/api/work/settings": ("Ustawienia czasu pracy", lambda b: ""),
+    "/api/exitcodes": ("Kody wyjść z szyfratora", lambda b: _exit_codes_txt(_b(b, "settings"))),
     "/api/me/password": ("Zmiana własnego hasła panelu", lambda b: ""),
     "/api/panel/users/save": ("Konto panelu", lambda b: f"{'nowe' if not _b(b, 'id') else 'zmiana'}: {_b(b, 'login')}, "
                                                          f"rola {ROLE_NAMES.get(_b(b, 'role'), _b(b, 'role'))}, "
@@ -7992,6 +8284,24 @@ tr.past td{opacity:.55}
           <li>Sprawdzone na ACB-002 (firmware V6.62), 17.09.2026. Inne modele mogą działać inaczej.</li>
         </ul></div></details>
     </div>
+    <div class="card">
+      <h2>Kody wyjść z szyfratora (czas pracy)</h2>
+      <p class="lead" style="margin:4px 0 12px">Pracownik wpisuje na klawiaturze czytnika kod (np. <b>31</b>), a zaraz potem przykłada swoją kartę lub brelok. Panel oznacza to odbicie nazwą kodu (np. „Wyjście służbowe”), a czas od wyjścia do powrotu tego samego dnia pokazuje osobno w raporcie czasu pracy - wliczony do czasu pracy albo nie.</p>
+      <div class="note">⌨️ To, ile kodów da się rozpoznać, zależy od szyfratora (klawiatury przy czytniku):<ul style="margin:6px 0 0;padding-left:20px">
+        <li><b>Szyfr podawany jako identyfikator karty</b> - klawiatura przesyła wpisane cyfry przez Wiegand jak numer karty. Takich kodów można wprowadzić <b>dowolną liczbę</b>. Kontroler odrzuca kod jak nieznaną kartę, więc kod nie otwiera drzwi.</li>
+        <li><b>Szyfr podawany jako hasło</b> - klawiatura przesyła cyfry przez Wiegand jako hasło otwarcia drzwi. Kontroler nie zapisuje, które hasło wpisano, a błędnych haseł nie zapisuje wcale, więc na jednych drzwiach taki kod może być <b>tylko jeden</b> i <b>przy okazji otwiera drzwi</b>.</li></ul></div>
+      <label class="small">Czas na przyłożenie karty po wpisaniu kodu <input type="number" id="xcWin" min="5" max="120" style="width:80px"> s</label>
+      <h3 style="margin:16px 0 6px;font-size:15px">Szyfr jako identyfikator karty</h3>
+      <div class="tw"><table><thead><tr><th>Kod</th><th>Nazwa</th><th>Czas od wyjścia do powrotu</th><th></th></tr></thead>
+        <tbody id="xcBody"><tr><td colspan="4" class="muted">—</td></tr></tbody></table></div>
+      <button class="btn ghost" style="margin-top:8px" onclick="xcAdd()">+ Dodaj kod</button>
+      <p class="hint">Kod to same cyfry (najwyżej 8), zera na początku kontroler pomija. Kod nie może być numerem żadnej karty - panel to sprawdza. Kody obowiązują na wszystkich kontrolerach. Jeśli klawiatura wymaga zatwierdzenia kodu (np. klawiszem #), pracownik zatwierdza go przed przyłożeniem karty.</p>
+      <h3 style="margin:16px 0 6px;font-size:15px">Szyfr jako hasło</h3>
+      <div class="tw"><table><thead><tr><th>Drzwi</th><th>Hasło oznacza kod</th><th>Nazwa</th><th>Czas od wyjścia do powrotu</th></tr></thead>
+        <tbody id="xcDoors"><tr><td colspan="4" class="muted">—</td></tr></tbody></table></div>
+      <p class="hint">Sam kod zapisz jako hasło otwarcia tych drzwi w tabeli „Hasła otwarcia z klawiatury” powyżej. Każde poprawne hasło wpisane na zaznaczonych drzwiach panel uzna za ten kod, więc nie trzymaj tam innych haseł. Kod otwiera drzwi, ale pracownik i tak musi przyłożyć kartę - bez niej panel nie wie, kto wyszedł. To ustawienie dotyczy tylko tego kontrolera.</p>
+      <div style="margin-top:12px"><button class="btn" onclick="xcSave(this)">Zapisz kody</button></div>
+    </div>
   </section>
 
   <!-- SYSTEM -->
@@ -8364,7 +8674,7 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   if(b.dataset.tab==='door'||b.dataset.tab==='system')fillForms();
   if(b.dataset.tab==='door')loadDoorOpen();
   if(b.dataset.tab==='hours')loadEntryHours();
-  if(b.dataset.tab==='codes')loadCodes();
+  if(b.dataset.tab==='codes'){loadCodes();loadExitCodes();}
   if(b.dataset.tab==='dash')loadPresence();
   if(b.dataset.tab==='notify')notifyLoad();
   if(b.dataset.tab==='audit')auditLoad(1);
@@ -8668,7 +8978,7 @@ function renderDoorButtons(info){
 
 // --- na żywo (zdarzenia z kontrolera co sekundę) i osoby w środku ---
 let liveSeq=null,liveBuf=[],liveBusy=false;
-const LIVE_ICON={in:'➡️🚪',out:'🚪➡️',skip:'🔁',denied:'⛔',alarm:'🚨',device:'⚙️',warn:'⏰🚪',info:'🚪✅'};
+const LIVE_ICON={code:'⌨️',in:'➡️🚪',out:'🚪➡️',skip:'🔁',denied:'⛔',alarm:'🚨',device:'⚙️',warn:'⏰🚪',info:'🚪✅'};
 async function livePoll(){if(liveBusy||isOffline())return;liveBusy=true;
   try{const d=await api('/api/live?after='+(liveSeq||0));
     const first=liveSeq===null;liveSeq=d.seq;
@@ -9387,6 +9697,11 @@ function filtersChanged(){logPage=1;loadLog();}
 function clearFilters(k){$('#'+k+'Dept').value='';renderPersonFilter(k);['Card','From','To'].forEach(x=>$('#'+k+x).value='');
   if(k==='w')wtFiltersChanged();else filtersChanged();}
 function dirCell(r){
+  if(r.code_entry)return '<span class="e" title="kod wpisany na klawiaturze czytnika">⌨️</span> kod z szyfratora';
+  const cm=r.code_mark?'<br><span class="small" title="przed odbiciem wpisano kod na klawiaturze czytnika">⌨️ '+esc(r.code_mark.name)+'</span>':'';
+  return dirBase(r)+cm;
+}
+function dirBase(r){
   if(/Remote Open/i.test(r.status))return '<span class="e">🔓</span> otwarcie z panelu';
   if(r.passed)return '<span class="e" title="kontroler odrzucił kartę w godzinach jej działu (brak PIN-u), drzwi otworzył panel">🔓➡️🚪</span> wejście (otworzył panel)';
   const d=r.reader==='toggle'?({in:'<span class="e">➡️🚪</span> początek pracy',out:'<span class="e">🚪➡️</span> koniec pracy',
@@ -9400,13 +9715,15 @@ async function loadLog(){if(logBusy)return;logBusy=true;
     logPage=d.page;logPages=d.pages;renderSync(d.sync);
     $('#pageInfo').textContent='Strona '+d.page+' z '+d.pages+' · wpisów: '+d.total;
     if(!d.rows.length){$('#swipeBody').innerHTML='<tr><td colspan="7" class="muted">'+(d.sync.stored?'Brak wpisów dla wybranych filtrów':(d.sync.running?'<span class="spin"></span> Pobieranie logu z kontrolera...':'Brak wpisów'))+'</td></tr>';return;}
-    $('#swipeBody').innerHTML=d.rows.map(r=>`<tr class="${r.granted||r.passed?'grant':'deny'}"><td class="muted">${esc(String(r.record))}</td>
+    $('#swipeBody').innerHTML=d.rows.map(r=>`<tr class="${r.code_entry?'':r.granted||r.passed?'grant':'deny'}"><td class="muted">${esc(String(r.record))}</td>
       <td class="dir">${dirCell(r)}</td>
-      <td>${r.card?(esc(r.person||r.name)||'<span class="muted">bez nazwy</span>')+'<br><span class="muted small">karta '+cardCell(r.card)+'</span>':'—'}</td>
+      <td>${r.code_entry?codeWho(r.code_entry):r.card?(esc(r.person||r.name)||'<span class="muted">bez nazwy</span>')+'<br><span class="muted small">karta '+cardCell(r.card)+'</span>':'—'}</td>
       <td>${r.dept?esc(r.dept):'<span class="muted">—</span>'}</td><td>${r.door?'#'+r.door:'—'}</td>
       <td class="small">${esc(r.status)}${r.reason_text?'<br><span class="'+(r.on_ctrl===false?'warn-t':'muted')+'" title="'+(r.on_ctrl===false?'Stan listy kart kontrolera teraz. Nazwa pracownika pochodzi ze spisu kart panelu (Pracownicy i karty), nie z kontrolera.':'Powód odmowy zapisany przez kontroler')+'">'+esc(r.reason_text)+'</span>':''}</td><td style="white-space:nowrap">${esc(r.time)}</td></tr>`).join('');
   }catch(e){$('#swipeBody').innerHTML='<tr><td colspan="7" class="muted">'+esc(e.message)+'</td></tr>';}
   finally{logBusy=false;}}
+function codeWho(e){return '<b>'+esc(e.name)+'</b><br><span class="muted small">'+(e.code?'kod '+esc(e.code):'hasło')+' · '+
+  (e.card?'→ '+(esc(e.person)||'karta '+esc(e.card)):'<span class="warn-t">bez odbicia karty - nie wiadomo, kto</span>')+'</span>';}
 function logNav(n){logPage={first:1,prev:Math.max(logPage-1,1),next:Math.min(logPage+1,logPages),last:logPages}[n];loadLog();}
 function renderSync(s){if(!s)return;
   let t='W panelu zapisano wpisów: '+s.stored+(s.newest?' (najnowszy: '+s.newest+')':'')+'.';
@@ -9464,7 +9781,7 @@ function renderWorktime(){const d=wtData;
       <td>${r.dept?esc(r.dept):'<span class="muted">—</span>'}</td><td>${r.days_worked}</td>
       <td><b>${fmtDur(r.seconds)}</b><br><span class="muted small">${r.days_worked?'śr. '+fmtDur(r.seconds/r.days_worked):''}</span></td>
       <td>${r.balance===null?'<span class="muted">—</span>':fmtDur(r.norm_seconds)+'<br><span class="small '+(r.balance<0?'warn-t':'ok-t')+'">'+fmtBal(r.balance)+'</span>'}</td>
-      <td>${r.overtime?fmtDur(r.overtime):'<span class="muted">—</span>'}${r.break_seconds?'<br><span class="muted small" title="'+(r.break_paid?'Przerwy wliczone do czasu pracy':'Przerwy nie są wliczone do czasu pracy')+'">☕ '+fmtDur(r.break_seconds)+'</span>':''}</td>
+      <td>${r.overtime?fmtDur(r.overtime):'<span class="muted">—</span>'}${r.code_seconds||r.code_unpaid_seconds?'<br><span class="muted small" title="Wyjścia z kodem z szyfratora: wliczone do czasu pracy '+fmtDur(r.code_seconds)+', nie wliczone '+fmtDur(r.code_unpaid_seconds)+'">⌨️ '+fmtDur(r.code_seconds+r.code_unpaid_seconds)+'</span>':''}${r.break_seconds?'<br><span class="muted small" title="'+(r.break_paid?'Przerwy wliczone do czasu pracy':'Przerwy nie są wliczone do czasu pracy')+'">☕ '+fmtDur(r.break_seconds)+'</span>':''}</td>
       <td>${r.late_count?'<span class="warn-t">'+r.late_count+'×</span> <span class="muted small">('+r.late_minutes+' min)</span>':r.shift_start?'<span class="muted">0</span>':'<span class="muted" title="Dział nie ma ustawionego początku zmiany">—</span>'}</td>
       <td>${r.issues?'<span class="warn-t">❓ '+r.issues+'</span> ':''}${r.absent.length?'<span class="warn-t" title="Dni robocze bez odbić: '+esc(r.absent.join(', '))+'">🚫 '+r.absent.length+'</span> ':''}${r.corrections?'<span class="corr" title="Korekty ręczne">✍️ '+r.corrections+'</span>':''}${!r.issues&&!r.absent.length&&!r.corrections?'<span class="muted">—</span>':''}</td></tr>
       <tr class="wtd" id="wtDet${i}" hidden><td colspan="9"></td></tr>`).join('')+'</tbody></table>';
@@ -9476,8 +9793,10 @@ function toggleWt(i){const tr=$('#wtDet'+i),r=wtData.rows[i];tr.hidden=!tr.hidde
   const man=s=>(s.manual||[]).map(m=>` <span class="corr" title="korekta: ${esc(m.note)} (${esc(m.login)})">✍️</span>`+(op?`<button class="iconbtn del" style="padding:1px 6px" title="Usuń korektę ${esc(m.time.slice(11,16))}" onclick="event.stopPropagation();corrDelete(${m.id})">×</button>`:'')).join('');
   const st={ok:'',ongoing:' <span class="ok-t">🟢 w środku</span>',no_out:' <span class="warn-t">❓ brak odbicia przy wyjściu - nie liczone</span>'};
   const days=r.days.map(dy=>[dy.date,`<tr><td style="white-space:nowrap"><b>${esc(dy.date)}</b>${dy.free?'<br><span class="muted small">'+esc(dy.free==='weekend'?'weekend':dy.free)+'</span>':''}${dy.late?'<br><span class="warn-t small">spóźnienie '+dy.late+' min</span>':''}</td><td>`+
-      dy.sessions.map(s=>`<span class="e">➡️🚪</span> ${hm(s.in)} → ${s.state==='ok'?'<span class="e">🚪➡️</span> '+hm(s.out)+(s.out.slice(0,10)!==dy.date?' <span class="muted">('+esc(s.out.slice(0,10))+')</span>':''):s.state==='ongoing'?'…':'❓'}${s.seconds?' <span class="muted">('+fmtDur(s.seconds)+')</span>':''}${st[s.state]}${man(s)}${s.state==='no_out'?add(r.card,dy.date,'out','16:00','dopisz wyjście'):''}`+
-        (dy.breaks||[]).filter(b=>b.from===s.out).map(b=>b.kind==='break'
+      dy.sessions.map((s,si)=>`<span class="e">➡️🚪</span> ${hm(s.in)} → ${s.state==='ok'?'<span class="e">🚪➡️</span> '+hm(s.out)+(s.out.slice(0,10)!==dy.date?' <span class="muted">('+esc(s.out.slice(0,10))+')</span>':''):s.state==='ongoing'?'…':'❓'}${s.code?' <span class="pill mdl" title="przed wyjściem wpisano kod na klawiaturze czytnika">⌨️ '+esc(s.code.name)+'</span>'+(si===dy.sessions.length-1?' <span class="muted small">bez powrotu tego dnia - czas po wyjściu nie jest liczony</span>':''):''}${s.seconds?' <span class="muted">('+fmtDur(s.seconds)+')</span>':''}${st[s.state]}${man(s)}${s.state==='no_out'?add(r.card,dy.date,'out','16:00','dopisz wyjście'):''}`+
+        (dy.breaks||[]).filter(b=>b.from===s.out).map(b=>b.kind==='code'
+          ?`<br><span class="${b.paid?'ok-t':'muted'}">⌨️ <span>${esc(b.name)}</span> ${hm(b.from)}–${hm(b.to)} (${fmtDur(b.seconds)})${b.paid?' - wliczone do czasu pracy':' - nie wliczone'}</span>`
+          :b.kind==='break'
           ?`<br><span class="muted">☕ przerwa ${hm(b.from)}–${hm(b.to)} (${fmtDur(b.seconds)})${r.break_paid?' - wliczona do czasu pracy':' - nie wliczona'}</span>`
           :`<br><span class="warn-t">🚶 wyjście w trakcie dnia ${hm(b.from)}–${hm(b.to)} (${fmtDur(b.seconds)}) - dłuższe niż przerwa (${Math.round(r.break_max/60)} min), nie liczone</span>`).join('')).concat(
       dy.stray.map(t=>`❓ → <span class="e">🚪➡️</span> ${hm(t)} <span class="warn-t">brak odbicia przy wejściu - nie liczone</span>${add(r.card,dy.date,'in','08:00','dopisz wejście')}`)).join('<br>')+
@@ -9581,6 +9900,34 @@ async function saveDoorPwd(door,n,b,clear){
   else if(!/^\d{1,6}$/.test(v)){toast('Hasło: od 1 do 6 cyfr','err');return;}
   b.disabled=true;
   try{const d=await api('/api/doorpassword',form({door,slot:n,pwd:v}));$('#dp'+door+'_'+n).value='';toast(d.msg,'ok');}
+  catch(e){toast('Błąd: '+e.message,'err');}finally{b.disabled=false;}}
+// kody wyjść z szyfratora (2.13.0)
+let xcData=null;
+function xcPaid(v){return `<select class="xc-paid"><option value="1"${v?' selected':''}>wliczany do czasu pracy</option><option value="0"${v?'':' selected'}>nie wliczany</option></select>`;}
+function xcRow(c){return `<tr class="xc-row"><td><input class="xc-code" value="${esc(c.code||'')}" maxlength="8" inputmode="numeric" placeholder="np. 31" style="width:90px"></td>
+  <td><input class="xc-name" value="${esc(c.name||'')}" maxlength="40" placeholder="Wyjście służbowe"></td><td>${xcPaid(c.paid)}</td>
+  <td style="text-align:right"><button class="iconbtn del" onclick="xcDel(this)">Usuń</button></td></tr>`;}
+function xcEmpty(){if(!document.querySelector('#xcBody tr.xc-row'))$('#xcBody').innerHTML='<tr><td colspan="4" class="muted">Brak kodów - dodaj pierwszy przyciskiem poniżej.</td></tr>';}
+function xcDel(b){b.closest('tr').remove();xcEmpty();}
+function xcAdd(){if(!document.querySelector('#xcBody tr.xc-row'))$('#xcBody').innerHTML='';
+  $('#xcBody').insertAdjacentHTML('beforeend',xcRow({code:'',name:T('Wyjście służbowe'),paid:true}));
+  const all=document.querySelectorAll('#xcBody .xc-code');all[all.length-1].focus();}
+function renderExitCodes(){const d=xcData;$('#xcWin').value=d.window;
+  $('#xcBody').innerHTML=d.codes.map(xcRow).join('');xcEmpty();
+  $('#xcDoors').innerHTML=d.doors.length?d.doors.map(dr=>`<tr data-n="${dr.n}"><td style="white-space:nowrap">#${dr.n}${dr.name?' '+esc(dr.name):''}</td>
+    <td><label><input type="checkbox" class="xc-on"${dr.on?' checked':''}> tak</label></td>
+    <td><input class="xc-name" value="${esc(dr.on?dr.code_name:T(dr.code_name))}" maxlength="40"></td><td>${xcPaid(dr.paid)}</td></tr>`).join('')
+    :'<tr><td colspan="4" class="muted">Połącz się z kontrolerem, żeby wybrać drzwi.</td></tr>';}
+async function loadExitCodes(){try{xcData=await api('/api/exitcodes');renderExitCodes();}
+  catch(e){$('#xcBody').innerHTML='<tr><td colspan="4" class="muted">'+esc(e.message)+'</td></tr>';}}
+async function xcSave(b){
+  const codes=[...document.querySelectorAll('#xcBody tr.xc-row')].map(tr=>({code:tr.querySelector('.xc-code').value.trim(),
+    name:tr.querySelector('.xc-name').value.trim(),paid:tr.querySelector('.xc-paid').value==='1'}));
+  const doors=[...document.querySelectorAll('#xcDoors tr[data-n]')].map(tr=>({n:+tr.dataset.n,on:tr.querySelector('.xc-on').checked,
+    code_name:tr.querySelector('.xc-name').value.trim(),paid:tr.querySelector('.xc-paid').value==='1'}));
+  b.disabled=true;
+  try{xcData=await api('/api/exitcodes',form({settings:JSON.stringify({window:parseInt($('#xcWin').value||'20'),codes,doors})}));
+    renderExitCodes();toast(xcData.msg,'ok');}
   catch(e){toast('Błąd: '+e.message,'err');}finally{b.disabled=false;}}
 async function saveLang(){try{await api('/api/language',form({lang:$('#lang').value}));toast('Zmieniono język','ok');loadStatus();}catch(e){toast('Błąd: '+e.message,'err');}}
 // Zegar kontrolera: odczytany RAZ (przy połączeniu i po synchronizacji), dalej liczony w przeglądarce

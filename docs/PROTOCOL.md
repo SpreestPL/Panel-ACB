@@ -371,6 +371,18 @@ ostatniej cyfrze, 4 cyfry — z opóźnieniem ok. 1 s (kontroler czeka, czy nie 
 
 Wyjście z formularza bez zapisu: `POST /ACT_ID_21 s5=Configure`.
 
+### Szyfrator — kod jako numer karty albo jako hasło (2026-12-18, ACB-001)
+Dwie klawiatury z czytnikiem 125 kHz na tym samym czytniku drzwi #1 (dane z kopii logu i podglądu na żywo panelu):
+- **Klawiatura wysyłająca kod jako numer karty (Wiegand-26)**: wpisane `35`, `123`, `1234`, `6789` trafiły do logu jako
+  odbicia „kart” o numerach `35`, `123`, `1234`, `6789` — odmowa, kod powodu `6`, czytnik wejścia, drzwi się nie
+  otworzyły. Każdy kod jest więc w logu osobno i z numerem.
+- **Klawiatura wysyłająca kod jako hasło**: poprawne hasło = rekord `Super Password Open Door[#1 Door]` (UDP: typ `2`,
+  powód `25`, przyjęte, **kierunek `2`** — czytnik wyjścia, na którym była klawiatura). Strona WWW nie podaje czytnika
+  przy tym wpisie, UDP podaje. Wpisanych cyfr nie ma ani tu, ani tu (jak w teście ACB-002 z 2026-09-17 powyżej).
+
+Panel 2.13.0 („kody wyjść z szyfratora”) paruje taki wpis z najbliższym odbiciem przyjętej karty na tych samych drzwiach.
+Z klawiaturą w trybie hasła na jednych drzwiach da się rozpoznać tylko jeden kod (każde hasło wygląda tak samo).
+
 ## Kanał UDP 60000 (protokół WG) — rozpoznanie 2026-09-15, tylko odczyt
 
 Kontrolery ACB to sprzęt WG (Weigeng): numer urządzenia zaczyna się od liczby drzwi (1…/2…/4…),

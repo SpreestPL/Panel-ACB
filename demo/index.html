@@ -278,7 +278,7 @@ tr.past td{opacity:.55}
 </style></head><body class="locked">
 <div id="authView" class="authview">
   <div class="authbox">
-    <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.12.0</span></div></div>
+    <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.13.0</span></div></div>
     <label class="fld langfld"><span class="lbl" data-noi18n>🌐 Język · Language</span><select class="langsel" data-noi18n onchange="setLanguage(this.value)"></select></label>
     <form id="loginForm" onsubmit="doLogin(event)" hidden>
       <h1>Zaloguj się</h1><p class="muted small" style="margin:0 0 14px">Konto panelu nadaje administrator panelu.</p>
@@ -308,7 +308,7 @@ tr.past td{opacity:.55}
   </div>
 </div>
 <header>
-  <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.12.0<span class="pill unv" id="modeBadge" hidden title="Panel uruchamiany doraźnie - funkcje wymagające stałego połączenia są wyłączone" style="margin-left:6px">tryb offline</span></span></div></div>
+  <div class="brand"><img class="logo" src="logo.png" width="190" height="64" alt="Spreest"><div>Panel ACB<span class="ver">kontrola dostępu · v2.13.0<span class="pill unv" id="modeBadge" hidden title="Panel uruchamiany doraźnie - funkcje wymagające stałego połączenia są wyłączone" style="margin-left:6px">tryb offline</span></span></div></div>
   <div class="conn" id="conn">
     <span class="dot" id="dot"></span>
     <div class="cinfo">
@@ -825,6 +825,24 @@ tr.past td{opacity:.55}
           <li>Sprawdzone na ACB-002 (firmware V6.62), 17.09.2026. Inne modele mogą działać inaczej.</li>
         </ul></div></details>
     </div>
+    <div class="card">
+      <h2>Kody wyjść z szyfratora (czas pracy)</h2>
+      <p class="lead" style="margin:4px 0 12px">Pracownik wpisuje na klawiaturze czytnika kod (np. <b>31</b>), a zaraz potem przykłada swoją kartę lub brelok. Panel oznacza to odbicie nazwą kodu (np. „Wyjście służbowe”), a czas od wyjścia do powrotu tego samego dnia pokazuje osobno w raporcie czasu pracy - wliczony do czasu pracy albo nie.</p>
+      <div class="note">⌨️ To, ile kodów da się rozpoznać, zależy od szyfratora (klawiatury przy czytniku):<ul style="margin:6px 0 0;padding-left:20px">
+        <li><b>Szyfr podawany jako identyfikator karty</b> - klawiatura przesyła wpisane cyfry przez Wiegand jak numer karty. Takich kodów można wprowadzić <b>dowolną liczbę</b>. Kontroler odrzuca kod jak nieznaną kartę, więc kod nie otwiera drzwi.</li>
+        <li><b>Szyfr podawany jako hasło</b> - klawiatura przesyła cyfry przez Wiegand jako hasło otwarcia drzwi. Kontroler nie zapisuje, które hasło wpisano, a błędnych haseł nie zapisuje wcale, więc na jednych drzwiach taki kod może być <b>tylko jeden</b> i <b>przy okazji otwiera drzwi</b>.</li></ul></div>
+      <label class="small">Czas na przyłożenie karty po wpisaniu kodu <input type="number" id="xcWin" min="5" max="120" style="width:80px"> s</label>
+      <h3 style="margin:16px 0 6px;font-size:15px">Szyfr jako identyfikator karty</h3>
+      <div class="tw"><table><thead><tr><th>Kod</th><th>Nazwa</th><th>Czas od wyjścia do powrotu</th><th></th></tr></thead>
+        <tbody id="xcBody"><tr><td colspan="4" class="muted">—</td></tr></tbody></table></div>
+      <button class="btn ghost" style="margin-top:8px" onclick="xcAdd()">+ Dodaj kod</button>
+      <p class="hint">Kod to same cyfry (najwyżej 8), zera na początku kontroler pomija. Kod nie może być numerem żadnej karty - panel to sprawdza. Kody obowiązują na wszystkich kontrolerach. Jeśli klawiatura wymaga zatwierdzenia kodu (np. klawiszem #), pracownik zatwierdza go przed przyłożeniem karty.</p>
+      <h3 style="margin:16px 0 6px;font-size:15px">Szyfr jako hasło</h3>
+      <div class="tw"><table><thead><tr><th>Drzwi</th><th>Hasło oznacza kod</th><th>Nazwa</th><th>Czas od wyjścia do powrotu</th></tr></thead>
+        <tbody id="xcDoors"><tr><td colspan="4" class="muted">—</td></tr></tbody></table></div>
+      <p class="hint">Sam kod zapisz jako hasło otwarcia tych drzwi w tabeli „Hasła otwarcia z klawiatury” powyżej. Każde poprawne hasło wpisane na zaznaczonych drzwiach panel uzna za ten kod, więc nie trzymaj tam innych haseł. Kod otwiera drzwi, ale pracownik i tak musi przyłożyć kartę - bez niej panel nie wie, kto wyszedł. To ustawienie dotyczy tylko tego kontrolera.</p>
+      <div style="margin-top:12px"><button class="btn" onclick="xcSave(this)">Zapisz kody</button></div>
+    </div>
   </section>
 
   <!-- SYSTEM -->
@@ -1199,7 +1217,7 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   if(b.dataset.tab==='door'||b.dataset.tab==='system')fillForms();
   if(b.dataset.tab==='door')loadDoorOpen();
   if(b.dataset.tab==='hours')loadEntryHours();
-  if(b.dataset.tab==='codes')loadCodes();
+  if(b.dataset.tab==='codes'){loadCodes();loadExitCodes();}
   if(b.dataset.tab==='dash')loadPresence();
   if(b.dataset.tab==='notify')notifyLoad();
   if(b.dataset.tab==='audit')auditLoad(1);
@@ -1503,7 +1521,7 @@ function renderDoorButtons(info){
 
 // --- na żywo (zdarzenia z kontrolera co sekundę) i osoby w środku ---
 let liveSeq=null,liveBuf=[],liveBusy=false;
-const LIVE_ICON={in:'➡️🚪',out:'🚪➡️',skip:'🔁',denied:'⛔',alarm:'🚨',device:'⚙️',warn:'⏰🚪',info:'🚪✅'};
+const LIVE_ICON={code:'⌨️',in:'➡️🚪',out:'🚪➡️',skip:'🔁',denied:'⛔',alarm:'🚨',device:'⚙️',warn:'⏰🚪',info:'🚪✅'};
 async function livePoll(){if(liveBusy||isOffline())return;liveBusy=true;
   try{const d=await api('/api/live?after='+(liveSeq||0));
     const first=liveSeq===null;liveSeq=d.seq;
@@ -2222,6 +2240,11 @@ function filtersChanged(){logPage=1;loadLog();}
 function clearFilters(k){$('#'+k+'Dept').value='';renderPersonFilter(k);['Card','From','To'].forEach(x=>$('#'+k+x).value='');
   if(k==='w')wtFiltersChanged();else filtersChanged();}
 function dirCell(r){
+  if(r.code_entry)return '<span class="e" title="kod wpisany na klawiaturze czytnika">⌨️</span> kod z szyfratora';
+  const cm=r.code_mark?'<br><span class="small" title="przed odbiciem wpisano kod na klawiaturze czytnika">⌨️ '+esc(r.code_mark.name)+'</span>':'';
+  return dirBase(r)+cm;
+}
+function dirBase(r){
   if(/Remote Open/i.test(r.status))return '<span class="e">🔓</span> otwarcie z panelu';
   if(r.passed)return '<span class="e" title="kontroler odrzucił kartę w godzinach jej działu (brak PIN-u), drzwi otworzył panel">🔓➡️🚪</span> wejście (otworzył panel)';
   const d=r.reader==='toggle'?({in:'<span class="e">➡️🚪</span> początek pracy',out:'<span class="e">🚪➡️</span> koniec pracy',
@@ -2235,13 +2258,15 @@ async function loadLog(){if(logBusy)return;logBusy=true;
     logPage=d.page;logPages=d.pages;renderSync(d.sync);
     $('#pageInfo').textContent='Strona '+d.page+' z '+d.pages+' · wpisów: '+d.total;
     if(!d.rows.length){$('#swipeBody').innerHTML='<tr><td colspan="7" class="muted">'+(d.sync.stored?'Brak wpisów dla wybranych filtrów':(d.sync.running?'<span class="spin"></span> Pobieranie logu z kontrolera...':'Brak wpisów'))+'</td></tr>';return;}
-    $('#swipeBody').innerHTML=d.rows.map(r=>`<tr class="${r.granted||r.passed?'grant':'deny'}"><td class="muted">${esc(String(r.record))}</td>
+    $('#swipeBody').innerHTML=d.rows.map(r=>`<tr class="${r.code_entry?'':r.granted||r.passed?'grant':'deny'}"><td class="muted">${esc(String(r.record))}</td>
       <td class="dir">${dirCell(r)}</td>
-      <td>${r.card?(esc(r.person||r.name)||'<span class="muted">bez nazwy</span>')+'<br><span class="muted small">karta '+cardCell(r.card)+'</span>':'—'}</td>
+      <td>${r.code_entry?codeWho(r.code_entry):r.card?(esc(r.person||r.name)||'<span class="muted">bez nazwy</span>')+'<br><span class="muted small">karta '+cardCell(r.card)+'</span>':'—'}</td>
       <td>${r.dept?esc(r.dept):'<span class="muted">—</span>'}</td><td>${r.door?'#'+r.door:'—'}</td>
       <td class="small">${esc(r.status)}${r.reason_text?'<br><span class="'+(r.on_ctrl===false?'warn-t':'muted')+'" title="'+(r.on_ctrl===false?'Stan listy kart kontrolera teraz. Nazwa pracownika pochodzi ze spisu kart panelu (Pracownicy i karty), nie z kontrolera.':'Powód odmowy zapisany przez kontroler')+'">'+esc(r.reason_text)+'</span>':''}</td><td style="white-space:nowrap">${esc(r.time)}</td></tr>`).join('');
   }catch(e){$('#swipeBody').innerHTML='<tr><td colspan="7" class="muted">'+esc(e.message)+'</td></tr>';}
   finally{logBusy=false;}}
+function codeWho(e){return '<b>'+esc(e.name)+'</b><br><span class="muted small">'+(e.code?'kod '+esc(e.code):'hasło')+' · '+
+  (e.card?'→ '+(esc(e.person)||'karta '+esc(e.card)):'<span class="warn-t">bez odbicia karty - nie wiadomo, kto</span>')+'</span>';}
 function logNav(n){logPage={first:1,prev:Math.max(logPage-1,1),next:Math.min(logPage+1,logPages),last:logPages}[n];loadLog();}
 function renderSync(s){if(!s)return;
   let t='W panelu zapisano wpisów: '+s.stored+(s.newest?' (najnowszy: '+s.newest+')':'')+'.';
@@ -2299,7 +2324,7 @@ function renderWorktime(){const d=wtData;
       <td>${r.dept?esc(r.dept):'<span class="muted">—</span>'}</td><td>${r.days_worked}</td>
       <td><b>${fmtDur(r.seconds)}</b><br><span class="muted small">${r.days_worked?'śr. '+fmtDur(r.seconds/r.days_worked):''}</span></td>
       <td>${r.balance===null?'<span class="muted">—</span>':fmtDur(r.norm_seconds)+'<br><span class="small '+(r.balance<0?'warn-t':'ok-t')+'">'+fmtBal(r.balance)+'</span>'}</td>
-      <td>${r.overtime?fmtDur(r.overtime):'<span class="muted">—</span>'}${r.break_seconds?'<br><span class="muted small" title="'+(r.break_paid?'Przerwy wliczone do czasu pracy':'Przerwy nie są wliczone do czasu pracy')+'">☕ '+fmtDur(r.break_seconds)+'</span>':''}</td>
+      <td>${r.overtime?fmtDur(r.overtime):'<span class="muted">—</span>'}${r.code_seconds||r.code_unpaid_seconds?'<br><span class="muted small" title="Wyjścia z kodem z szyfratora: wliczone do czasu pracy '+fmtDur(r.code_seconds)+', nie wliczone '+fmtDur(r.code_unpaid_seconds)+'">⌨️ '+fmtDur(r.code_seconds+r.code_unpaid_seconds)+'</span>':''}${r.break_seconds?'<br><span class="muted small" title="'+(r.break_paid?'Przerwy wliczone do czasu pracy':'Przerwy nie są wliczone do czasu pracy')+'">☕ '+fmtDur(r.break_seconds)+'</span>':''}</td>
       <td>${r.late_count?'<span class="warn-t">'+r.late_count+'×</span> <span class="muted small">('+r.late_minutes+' min)</span>':r.shift_start?'<span class="muted">0</span>':'<span class="muted" title="Dział nie ma ustawionego początku zmiany">—</span>'}</td>
       <td>${r.issues?'<span class="warn-t">❓ '+r.issues+'</span> ':''}${r.absent.length?'<span class="warn-t" title="Dni robocze bez odbić: '+esc(r.absent.join(', '))+'">🚫 '+r.absent.length+'</span> ':''}${r.corrections?'<span class="corr" title="Korekty ręczne">✍️ '+r.corrections+'</span>':''}${!r.issues&&!r.absent.length&&!r.corrections?'<span class="muted">—</span>':''}</td></tr>
       <tr class="wtd" id="wtDet${i}" hidden><td colspan="9"></td></tr>`).join('')+'</tbody></table>';
@@ -2311,8 +2336,10 @@ function toggleWt(i){const tr=$('#wtDet'+i),r=wtData.rows[i];tr.hidden=!tr.hidde
   const man=s=>(s.manual||[]).map(m=>` <span class="corr" title="korekta: ${esc(m.note)} (${esc(m.login)})">✍️</span>`+(op?`<button class="iconbtn del" style="padding:1px 6px" title="Usuń korektę ${esc(m.time.slice(11,16))}" onclick="event.stopPropagation();corrDelete(${m.id})">×</button>`:'')).join('');
   const st={ok:'',ongoing:' <span class="ok-t">🟢 w środku</span>',no_out:' <span class="warn-t">❓ brak odbicia przy wyjściu - nie liczone</span>'};
   const days=r.days.map(dy=>[dy.date,`<tr><td style="white-space:nowrap"><b>${esc(dy.date)}</b>${dy.free?'<br><span class="muted small">'+esc(dy.free==='weekend'?'weekend':dy.free)+'</span>':''}${dy.late?'<br><span class="warn-t small">spóźnienie '+dy.late+' min</span>':''}</td><td>`+
-      dy.sessions.map(s=>`<span class="e">➡️🚪</span> ${hm(s.in)} → ${s.state==='ok'?'<span class="e">🚪➡️</span> '+hm(s.out)+(s.out.slice(0,10)!==dy.date?' <span class="muted">('+esc(s.out.slice(0,10))+')</span>':''):s.state==='ongoing'?'…':'❓'}${s.seconds?' <span class="muted">('+fmtDur(s.seconds)+')</span>':''}${st[s.state]}${man(s)}${s.state==='no_out'?add(r.card,dy.date,'out','16:00','dopisz wyjście'):''}`+
-        (dy.breaks||[]).filter(b=>b.from===s.out).map(b=>b.kind==='break'
+      dy.sessions.map((s,si)=>`<span class="e">➡️🚪</span> ${hm(s.in)} → ${s.state==='ok'?'<span class="e">🚪➡️</span> '+hm(s.out)+(s.out.slice(0,10)!==dy.date?' <span class="muted">('+esc(s.out.slice(0,10))+')</span>':''):s.state==='ongoing'?'…':'❓'}${s.code?' <span class="pill mdl" title="przed wyjściem wpisano kod na klawiaturze czytnika">⌨️ '+esc(s.code.name)+'</span>'+(si===dy.sessions.length-1?' <span class="muted small">bez powrotu tego dnia - czas po wyjściu nie jest liczony</span>':''):''}${s.seconds?' <span class="muted">('+fmtDur(s.seconds)+')</span>':''}${st[s.state]}${man(s)}${s.state==='no_out'?add(r.card,dy.date,'out','16:00','dopisz wyjście'):''}`+
+        (dy.breaks||[]).filter(b=>b.from===s.out).map(b=>b.kind==='code'
+          ?`<br><span class="${b.paid?'ok-t':'muted'}">⌨️ <span>${esc(b.name)}</span> ${hm(b.from)}–${hm(b.to)} (${fmtDur(b.seconds)})${b.paid?' - wliczone do czasu pracy':' - nie wliczone'}</span>`
+          :b.kind==='break'
           ?`<br><span class="muted">☕ przerwa ${hm(b.from)}–${hm(b.to)} (${fmtDur(b.seconds)})${r.break_paid?' - wliczona do czasu pracy':' - nie wliczona'}</span>`
           :`<br><span class="warn-t">🚶 wyjście w trakcie dnia ${hm(b.from)}–${hm(b.to)} (${fmtDur(b.seconds)}) - dłuższe niż przerwa (${Math.round(r.break_max/60)} min), nie liczone</span>`).join('')).concat(
       dy.stray.map(t=>`❓ → <span class="e">🚪➡️</span> ${hm(t)} <span class="warn-t">brak odbicia przy wejściu - nie liczone</span>${add(r.card,dy.date,'in','08:00','dopisz wejście')}`)).join('<br>')+
@@ -2416,6 +2443,34 @@ async function saveDoorPwd(door,n,b,clear){
   else if(!/^\d{1,6}$/.test(v)){toast('Hasło: od 1 do 6 cyfr','err');return;}
   b.disabled=true;
   try{const d=await api('/api/doorpassword',form({door,slot:n,pwd:v}));$('#dp'+door+'_'+n).value='';toast(d.msg,'ok');}
+  catch(e){toast('Błąd: '+e.message,'err');}finally{b.disabled=false;}}
+// kody wyjść z szyfratora (2.13.0)
+let xcData=null;
+function xcPaid(v){return `<select class="xc-paid"><option value="1"${v?' selected':''}>wliczany do czasu pracy</option><option value="0"${v?'':' selected'}>nie wliczany</option></select>`;}
+function xcRow(c){return `<tr class="xc-row"><td><input class="xc-code" value="${esc(c.code||'')}" maxlength="8" inputmode="numeric" placeholder="np. 31" style="width:90px"></td>
+  <td><input class="xc-name" value="${esc(c.name||'')}" maxlength="40" placeholder="Wyjście służbowe"></td><td>${xcPaid(c.paid)}</td>
+  <td style="text-align:right"><button class="iconbtn del" onclick="xcDel(this)">Usuń</button></td></tr>`;}
+function xcEmpty(){if(!document.querySelector('#xcBody tr.xc-row'))$('#xcBody').innerHTML='<tr><td colspan="4" class="muted">Brak kodów - dodaj pierwszy przyciskiem poniżej.</td></tr>';}
+function xcDel(b){b.closest('tr').remove();xcEmpty();}
+function xcAdd(){if(!document.querySelector('#xcBody tr.xc-row'))$('#xcBody').innerHTML='';
+  $('#xcBody').insertAdjacentHTML('beforeend',xcRow({code:'',name:T('Wyjście służbowe'),paid:true}));
+  const all=document.querySelectorAll('#xcBody .xc-code');all[all.length-1].focus();}
+function renderExitCodes(){const d=xcData;$('#xcWin').value=d.window;
+  $('#xcBody').innerHTML=d.codes.map(xcRow).join('');xcEmpty();
+  $('#xcDoors').innerHTML=d.doors.length?d.doors.map(dr=>`<tr data-n="${dr.n}"><td style="white-space:nowrap">#${dr.n}${dr.name?' '+esc(dr.name):''}</td>
+    <td><label><input type="checkbox" class="xc-on"${dr.on?' checked':''}> tak</label></td>
+    <td><input class="xc-name" value="${esc(dr.on?dr.code_name:T(dr.code_name))}" maxlength="40"></td><td>${xcPaid(dr.paid)}</td></tr>`).join('')
+    :'<tr><td colspan="4" class="muted">Połącz się z kontrolerem, żeby wybrać drzwi.</td></tr>';}
+async function loadExitCodes(){try{xcData=await api('/api/exitcodes');renderExitCodes();}
+  catch(e){$('#xcBody').innerHTML='<tr><td colspan="4" class="muted">'+esc(e.message)+'</td></tr>';}}
+async function xcSave(b){
+  const codes=[...document.querySelectorAll('#xcBody tr.xc-row')].map(tr=>({code:tr.querySelector('.xc-code').value.trim(),
+    name:tr.querySelector('.xc-name').value.trim(),paid:tr.querySelector('.xc-paid').value==='1'}));
+  const doors=[...document.querySelectorAll('#xcDoors tr[data-n]')].map(tr=>({n:+tr.dataset.n,on:tr.querySelector('.xc-on').checked,
+    code_name:tr.querySelector('.xc-name').value.trim(),paid:tr.querySelector('.xc-paid').value==='1'}));
+  b.disabled=true;
+  try{xcData=await api('/api/exitcodes',form({settings:JSON.stringify({window:parseInt($('#xcWin').value||'20'),codes,doors})}));
+    renderExitCodes();toast(xcData.msg,'ok');}
   catch(e){toast('Błąd: '+e.message,'err');}finally{b.disabled=false;}}
 async function saveLang(){try{await api('/api/language',form({lang:$('#lang').value}));toast('Zmieniono język','ok');loadStatus();}catch(e){toast('Błąd: '+e.message,'err');}}
 // Zegar kontrolera: odczytany RAZ (przy połączeniu i po synchronizacji), dalej liczony w przeglądarce

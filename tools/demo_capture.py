@@ -26,7 +26,7 @@ OUT = os.path.join(ROOT, "demo")
 TMP = tempfile.mkdtemp(prefix="acb-demo-")
 os.environ.update({
     "ACS_DATA": TMP, "ACS_SAVED": os.path.join(TMP, "controllers.json"), "ACS_DB": os.path.join(TMP, "demo.db"),
-    "ACS_DEVICE_LOG": os.path.join(TMP, "device.log"), "ACS_PORT": "18931", "ACS_UDP_PORT": "18932",
+    "ACS_DEVICE_LOG": os.path.join(TMP, "device.log"), "ACS_PORT": os.environ.get("DEMO_PORT", "18931"), "ACS_UDP_PORT": "18932",
     "ACS_BIND": "127.0.0.1", "ACS_AUTH": "0", "ACS_NO_BROWSER": "1", "ACS_LANG": "pl",
     "ACS_AUTOCONNECT_DELAY": "999999",
 })
@@ -175,6 +175,27 @@ def seed(c):
             t = datetime.datetime.combine(day, datetime.time(rnd.randint(9, 15), rnd.randint(0, 59)))
             if t < NOW:
                 add(t, None, 1, "", status="Remote Open[#1 Door]")
+        # 2.13.0: wyjścia służbowe z szyfratora (kod 31 wpisany jak numer karty) - osobny generator losowy,
+        # żeby reszta danych demo się nie zmieniała
+        crnd = random.Random(31)
+        fmt = "%Y-%m-%d %H:%M:%S"
+        for back in range(HISTORY_DAYS, 0, -1):
+            day = (TODAY - datetime.timedelta(days=back)).isoformat()
+            for i in (10, 11, 0):
+                mine = sorted(r[2] for r in rows if r[3] == CARDS[i] and r[2][:10] == day and r[5] == 1)
+                if len(mine) < 2 or crnd.random() > 0.3:
+                    continue
+                t_in, t_out = (datetime.datetime.strptime(x, fmt) for x in (mine[0], mine[-1]))
+                mid = t_in + datetime.timedelta(hours=3, minutes=crnd.randint(0, 90))
+                back_at = mid + datetime.timedelta(minutes=crnd.randint(40, 150))
+                if back_at + datetime.timedelta(minutes=30) > t_out:
+                    continue
+                code = "31" if crnd.random() < 0.8 else "32"
+                for t, card, reader, ok in ((mid, code, "out", 0), (mid + datetime.timedelta(seconds=crnd.randint(3, 9)), CARDS[i], "out", 1),
+                                            (back_at, CARDS[i], "in", 1)):
+                    rec += 1
+                    rows.append((key, rec, t.strftime(fmt), card, PEOPLE[i][0] if ok else "", 1, reader, ok,
+                                 f"{'Allowed' if ok else 'Denied'} {reader.upper()}[#1 Door]"))
         con.executemany("INSERT INTO swipes(ctrl, record, time, card, name, door, reader, granted, status) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
         con.execute("INSERT INTO work_corrections(ctrl, card, time, reader, note, login, created) "
@@ -196,6 +217,8 @@ def seed(c):
     P.work_settings_save(json.dumps({"norm_min": 480, "late_tolerance": 5, "holidays_pl": True, "depts": {
         str(ids["Biuro"]): {"start": "08:00"}, str(ids["Magazyn"]): {"start": "06:00"},
         str(ids["Produkcja"]): {"start": "06:00"}, str(ids["Serwis"]): {"start": "08:00", "norm_min": 420}}}))
+    P.exit_codes_save(json.dumps({"window": 20, "codes": [{"code": "31", "name": "Wyjście służbowe", "paid": True},
+                                                          {"code": "32", "name": "Lekarz", "paid": False}]}))
     with open(P.SAVED_FILE, "w", encoding="utf-8") as f:
         json.dump([{"id": "a1b2c3d4e5f6", "name": "Biuro - wejście główne", "host": c.host, "user": "admin",
                     "pwd": "", "model": "ACB-002", "device_no": DEVICE_NO, "autoconnect": True},
