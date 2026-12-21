@@ -1,0 +1,21 @@
+﻿Data;Godzina;Pracownik;Nr karty;Dział;Drzwi;Kierunek;Wynik;Status;Uwagi;Nr wpisu
+2026-12-21;09:47:00;Ewa Mazur;8056747;;#1 Wejście główne;wejście;dostęp przyznany;Allowed IN[#1 Door];;914
+2026-12-21;07:55:00;Piotr Nowak;6360060;Biuro;#1 Wejście główne;wejście;dostęp przyznany;Allowed IN[#1 Door];;901
+2026-12-21;07:54:00;Magdalena Kozłowska;11426773;Serwis;#1 Wejście główne;wejście;dostęp przyznany;Allowed IN[#1 Door];;912
+2026-12-21;07:54:00;Katarzyna Wiśniewska;9430815;Biuro;#1 Wejście główne;wejście;dostęp przyznany;Allowed IN[#1 Door];;902
+2026-12-21;07:51:00;Jakub Jankowski;10337510;Serwis;#1 Wejście główne;wejście;dostęp przyznany;Allowed IN[#1 Door];;913
+2026-12-21;07:37:00;Anna Kowalska;2998500;Biuro;#1 Wejście główne;wejście;dostęp przyznany;Allowed IN[#1 Door];;900
+2026-12-21;07:35:00;Marek Kamiński;11858183;Magazyn;#2 Magazyn;wejście;dostęp przyznany;Allowed IN[#2 Door];;906
+2026-12-21;07:14:00;Agnieszka Lewandowska;15428415;Magazyn;#2 Magazyn;wejście;dostęp przyznany;Allowed IN[#2 Door];;908
+2026-12-21;07:00:00;Tomasz Wójcik;9586960;Magazyn;#2 Magazyn;wejście;dostęp przyznany;Allowed IN[#2 Door];;904
+2026-12-21;06:13:00;Marek Kamiński;11858183;Magazyn;#1 Wejście główne;wejście;dostęp przyznany;Allowed IN[#1 Door];;905
+2026-12-21;06:02:00;Paweł Zieliński;2721960;Produkcja;#1 Wejście główne;wejście;dostęp przyznany;Allowed IN[#1 Door];;909
+2026-12-21;05:52:00;Joanna Woźniak;4746093;Produkcja;#1 Wejście główne;wejście;dostęp przyznany;Allowed IN[#1 Door];;911
+2026-12-21;05:52:00;Michał Szymański;15833068;Produkcja;#1 Wejście główne;wejście;dostęp przyznany;Allowed IN[#1 Door];;910
+2026-12-21;05:50:00;Agnieszka Lewandowska;15428415;Magazyn;#1 Wejście główne;wejście;dostęp przyznany;Allowed IN[#1 Door];;907
+2026-12-21;05:43:00;Tomasz Wójcik;9586960;Magazyn;#1 Wejście główne;wejście;dostęp przyznany;Allowed IN[#1 Door];;903
+2026-12-18;19:35:00;Ewa Mazur;8056747;;#1 Wejście główne;wyjście;dostęp przyznany;Allowed OUT[#1 Door];;898
+2026-12-18;16:56:00;Anna Kowalska;2998500;Biuro;#1 Wejście główne;wyjście;dostęp przyznany;Allowed OUT[#1 Door];;871
+2026-12-18;16:08:00;Katarzyna Wiśniewska;9430815;Biuro;#1 Wejście główne;wyjście;dostęp przyznany;Allowed OUT[#1 Door];;875
+2026-12-18;15:57:00;Magdalena Kozłowska;11426773;Serwis;#1 Wejście główne;wyjście;dostęp przyznany;Allowed OUT[#1 Door];;894
+2026-12-18;15:52:00;Piotr Nowak;6360060;Biuro;#1 Wejście główne;wyjście;dostęp przyznany;Allowed OUT[#1 Door];;873

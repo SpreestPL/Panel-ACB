@@ -76,7 +76,7 @@ from urllib.parse import urlparse, parse_qs, urlencode
 import http.client
 
 
-APP_VERSION = "2.15.1"
+APP_VERSION = "2.16.0"
 
 # Języki interfejsu. Tłumaczenia (translations.json obok programu) są kluczowane polskim tekstem;
 # {0}, {1}… w kluczu to fragment zmienny. Interfejs tłumaczy w przeglądarce (I18N_JS) teksty strony,
@@ -4806,20 +4806,30 @@ def log_local(q):
     c = require_active()
     key = ctrl_key(c)
     where, args = _log_filters(key, _b(q, "card"), _b(q, "dept"), _b(q, "from"), _b(q, "to"))
-    roles = door_roles(c)
-    rsql = reader_sql(roles)       # pary drzwi: odbicie na drzwiach wyjścia pokazane jako wyjście
     try:
         page = max(int(_b(q, "page", "1")), 1)
     except ValueError:
         page = 1
     with db() as con:
         total = con.execute(f"SELECT COUNT(*) FROM swipes s WHERE {where}", args).fetchone()[0]
+    rows = _log_rows(c, where, args, LOG_PAGE_SIZE, (page - 1) * LOG_PAGE_SIZE)
+    return {"rows": rows, "total": total, "page": page,
+            "pages": max((total + LOG_PAGE_SIZE - 1) // LOG_PAGE_SIZE, 1), "sync": _sync_public(key)}
+
+
+def _log_rows(c, where, args, limit, offset=0):
+    """Wpisy logu przejść (od najnowszych) z opisem: kierunek odbić naprzemiennych, kody z szyfratora i powód odmowy.
+    Wspólne dla strony logu i eksportu CSV."""
+    key = ctrl_key(c)
+    roles = door_roles(c)
+    rsql = reader_sql(roles)       # pary drzwi: odbicie na drzwiach wyjścia pokazane jako wyjście
+    with db() as con:
         rows = [dict(r) for r in con.execute(
             f"SELECT s.record, s.time, s.card, s.name, s.door, {rsql} AS reader, s.granted, s.status, s.reason, "
             f"{PASSED_SQL} AS passed, COALESCE(p.name, '') AS person, d.name AS dept FROM swipes s "
             "LEFT JOIN people p ON p.card = s.card LEFT JOIN departments d ON d.id = p.dept_id "
             f"WHERE {where} ORDER BY s.time DESC, s.record DESC LIMIT ? OFFSET ?",
-            args + [LOG_PAGE_SIZE, (page - 1) * LOG_PAGE_SIZE])]
+            args + [limit, offset])]
     # odbicia naprzemienne: kierunek (początek / koniec pracy) zależy od wcześniejszych odbić tej osoby
     marks = toggle_marks(c, roles, [(r["card"], r["time"], r["record"]) for r in rows
                                     if r["reader"] == "toggle" and r["card"] and (r["granted"] or r["passed"])])
@@ -4844,13 +4854,73 @@ def log_local(q):
                 p = people.get(e["card"]) or {}
                 r["code_entry"] = {"code": e["code"], "name": e["name"], "card": e["card"], "person": p.get("name", "")}
     denied = [r for r in rows if r["card"] and not r["granted"] and not r["passed"] and not r.get("code_entry")]
-    # listę kart czytamy tylko wtedy, gdy na stronie jest odmowa, przy której ma to znaczenie
+    # listę kart czytamy tylko wtedy, gdy jest odmowa, przy której ma to znaczenie
     cards = _cards_now(c) if any(r["reason"] in DENY_NOT_STORED or not r["reason"] for r in denied) else None
     for r in denied:
         r["on_ctrl"] = None if cards is None else r["card"] in cards
         r["reason_text"] = deny_text(r["reason"], r["on_ctrl"])
-    return {"rows": rows, "total": total, "page": page,
-            "pages": max((total + LOG_PAGE_SIZE - 1) // LOG_PAGE_SIZE, 1), "sync": _sync_public(key)}
+    return rows
+
+
+LOG_CSV_MAX = 200000                # wpisów w jednym pliku eksportu logu
+
+
+def _log_dir_text(r):
+    """Kierunek wpisu logu słowami - jak kolumna „Kierunek” w zakładce (dirBase w przeglądarce)."""
+    if r.get("code_entry"):
+        return "kod z szyfratora"
+    if re.search(r"Remote Open", r["status"] or "", re.I):
+        return "otwarcie z panelu"
+    if r["passed"]:
+        return "wejście (otworzył panel)"
+    if r["reader"] == "toggle":
+        return {"in": "początek pracy", "out": "koniec pracy",
+                "skip": "powtórne odbicie (pominięte)"}.get(r.get("toggle"), "odbicie")
+    return {"in": "wejście", "out": "wyjście"}.get(r["reader"], "zdarzenie urządzenia")
+
+
+def log_csv(q):
+    """Log przejść do CSV - te same filtry co w zakładce (dział, pracownik, daty), wszystkie strony, od najnowszych.
+    Każde odbicie karty / breloka w osobnym wierszu: kto (nazwa, nr karty, dział), kiedy, które drzwi i z jakim
+    skutkiem - bez względu na to, czy drzwi liczą czas pracy."""
+    c = require_active()
+    key = ctrl_key(c)
+    where, args = _log_filters(key, _b(q, "card"), _b(q, "dept"), _b(q, "from"), _b(q, "to"))
+    with db() as con:
+        total = con.execute(f"SELECT COUNT(*) FROM swipes s WHERE {where}", args).fetchone()[0]
+    if total > LOG_CSV_MAX:
+        raise ControllerError(f"Za dużo wpisów do eksportu: {total} (najwyżej {LOG_CSV_MAX}) - zawęź okres "
+                              f"w filtrach „Od dnia” / „Do dnia”")
+    rows = _log_rows(c, where, args, LOG_CSV_MAX)
+    names = {d["n"]: d["name"] for d in c.info.get("doors_list", [])}
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow([_tr(x) for x in ("Data", "Godzina", "Pracownik", "Nr karty", "Dział", "Drzwi", "Kierunek", "Wynik",
+                                  "Status", "Uwagi", "Nr wpisu")])
+    for r in rows:
+        e = r.get("code_entry")
+        notes = []
+        if e:
+            person, card = e["person"], e["card"]
+            notes.append(_tr(f"kod {e['code']}") + ": " + e["name"] if e["code"] else _tr("hasło") + ": " + e["name"])
+            if not card:
+                notes.append(_tr("bez odbicia karty - nie wiadomo, kto"))
+            result = ""
+        else:
+            person, card = (r["person"] or r["name"] or "") if r["card"] else "", r["card"] or ""
+            result = ("" if not r["card"] and _log_dir_text(r) == "zdarzenie urządzenia"
+                      else _tr("dostęp przyznany") if r["granted"] or r["passed"] else _tr("odmowa dostępu"))
+            if r.get("code_mark"):
+                notes.append(_tr(f"przed odbiciem wpisano kod: {r['code_mark']['name']}"))
+            if r.get("reason_text"):
+                notes.append(_tr(r["reason_text"]))
+        dept = (r["dept"] or "") if card and not e else ""
+        door = f"#{r['door']}" + (f" {names[r['door']]}" if names.get(r["door"]) else "") if r["door"] else ""
+        w.writerow([r["time"][:10], r["time"][11:], person, card, dept, door, _tr(_log_dir_text(r)), result,
+                    r["status"] or "", "; ".join(notes), r["record"]])
+    day = lambda x: _day(_b(q, x)).isoformat() if _day(_b(q, x)) else ""
+    span = "_".join(x for x in (day("from"), day("to")) if x) or datetime.date.today().isoformat()
+    return f"log-przejsc_{span}.csv", "\ufeff" + buf.getvalue()
 
 
 # -- czas pracy --
@@ -7377,6 +7447,7 @@ AUDIT_GET = {
     "/api/backup/users.json": ("Pobranie kopii użytkowników", ""),
     "/api/worktime.csv": ("Eksport czasu pracy (CSV)", ""),
     "/api/users.csv": ("Eksport listy pracowników (CSV)", ""),
+    "/api/log.csv": ("Eksport logu przejść (CSV)", ""),
     "/api/import/template.xlsx": ("Pobranie wzoru pliku importu", ""),
     "/print/worktime": ("Wydruk ewidencji czasu pracy", ""),
     "/print/presence": ("Wydruk listy osób w budynku", ""),
@@ -7484,7 +7555,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/auth":
             return self._json(auth_state())
         q = parse_qs(u.query)
-        files = {"/api/worktime.csv": "viewer", "/api/users.csv": "viewer", "/api/backup/users.json": "operator",
+        files = {"/api/worktime.csv": "viewer", "/api/users.csv": "viewer", "/api/log.csv": "viewer",
+                 "/api/backup/users.json": "operator",
                  "/api/import/template.xlsx": "operator", "/print/worktime": "viewer",
                  "/print/presence": "viewer", "/api/backups/file": "admin"}
         if u.path in files:
@@ -7498,6 +7570,9 @@ class Handler(BaseHTTPRequestHandler):
                     _, _, text = users_csv(q)
                     ctype, data = "text/csv", text.encode("utf-8")
                     name = f"pracownicy_{datetime.date.today().isoformat()}.csv"
+                elif u.path == "/api/log.csv":
+                    name, text = log_csv(q)
+                    ctype, data = "text/csv", text.encode("utf-8")
                 elif u.path == "/api/import/template.xlsx":
                     ctype, data = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", import_template()
                     name = "wzor-importu-pracownikow.xlsx"
@@ -8763,6 +8838,7 @@ tr.past td{opacity:.55}
         <label class="fld"><span class="lbl">Do dnia</span>
           <input type="date" id="fTo" onchange="filtersChanged()"></label>
         <button class="btn ghost" onclick="clearFilters('f')">Wyczyść filtry</button>
+        <button class="btn ghost" onclick="exportLog(this)" title="Wszystkie wpisy z wybranymi filtrami (wszystkie strony): data, godzina, pracownik, nr karty, dział, drzwi, kierunek i wynik każdego odbicia">⬇️ Eksport CSV</button>
       </div>
       <p class="muted small" id="syncInfo" style="margin:0 0 6px"></p>
       <div class="tw"><table><thead><tr>
@@ -10600,6 +10676,10 @@ async function downloadFile(url,fallback){
   document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);}
 async function exportWorktime(b){b.disabled=true;
   try{await syncLog();await downloadFile('/api/worktime.csv?'+filterQuery('w',{place:$('#wtPlace').value}),'czas-pracy.csv');}
+  catch(e){toast('Błąd eksportu: '+e.message,'err');}
+  finally{b.disabled=false;}}
+async function exportLog(b){b.disabled=true;
+  try{await syncLog();await downloadFile('/api/log.csv?'+filterQuery('f'),'log-przejsc.csv');}
   catch(e){toast('Błąd eksportu: '+e.message,'err');}
   finally{b.disabled=false;}}
 async function exportUsers(b){b.disabled=true;

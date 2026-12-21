@@ -1799,7 +1799,13 @@
   "nazwa bez zmian ({0})": "name unchanged ({0})",
   "ważność bez zmian ({0})": "validity unchanged ({0})",
   "karta {0}: {1}": "card {0}: {1}",
-  "arkusz": "sheet"
+  "arkusz": "sheet",
+  "Wszystkie wpisy z wybranymi filtrami (wszystkie strony): data, godzina, pracownik, nr karty, dział, drzwi, kierunek i wynik każdego odbicia": "All entries matching the selected filters (all pages): date, time, employee, card no., department, door, direction and result of each swipe",
+  "Eksport logu przejść (CSV)": "Access log export (CSV)",
+  "Za dużo wpisów do eksportu: {0} (najwyżej {1}) - zawęź okres w filtrach „Od dnia” / „Do dnia”": "Too many entries to export: {0} (at most {1}) - narrow the period with the “From date” / “To date” filters",
+  "Nr wpisu": "Entry no.",
+  "dostęp przyznany": "access granted",
+  "przed odbiciem wpisano kod: {0}": "code entered before the swipe: {0}"
  },
  "ro": {
   "(automatyczna)": "(automată)",
@@ -3600,7 +3606,13 @@
   "nazwa bez zmian ({0})": "nume neschimbat ({0})",
   "ważność bez zmian ({0})": "valabilitate neschimbată ({0})",
   "karta {0}: {1}": "card {0}: {1}",
-  "arkusz": "foaia"
+  "arkusz": "foaia",
+  "Wszystkie wpisy z wybranymi filtrami (wszystkie strony): data, godzina, pracownik, nr karty, dział, drzwi, kierunek i wynik każdego odbicia": "Toate înregistrările cu filtrele selectate (toate paginile): data, ora, angajatul, nr. cardului, departamentul, ușa, direcția și rezultatul fiecărei scanări",
+  "Eksport logu przejść (CSV)": "Export jurnal de acces (CSV)",
+  "Za dużo wpisów do eksportu: {0} (najwyżej {1}) - zawęź okres w filtrach „Od dnia” / „Do dnia”": "Prea multe înregistrări pentru export: {0} (cel mult {1}) - restrângeți perioada cu filtrele „De la data” / „Până la data”",
+  "Nr wpisu": "Nr. înregistrare",
+  "dostęp przyznany": "acces permis",
+  "przed odbiciem wpisano kod: {0}": "cod introdus înainte de scanare: {0}"
  },
  "bg": {
   "(automatyczna)": "(автоматично)",
@@ -5401,7 +5413,13 @@
   "nazwa bez zmian ({0})": "името е без промяна ({0})",
   "ważność bez zmian ({0})": "валидността е без промяна ({0})",
   "karta {0}: {1}": "карта {0}: {1}",
-  "arkusz": "лист"
+  "arkusz": "лист",
+  "Wszystkie wpisy z wybranymi filtrami (wszystkie strony): data, godzina, pracownik, nr karty, dział, drzwi, kierunek i wynik każdego odbicia": "Всички записи с избраните филтри (всички страници): дата, час, служител, номер на карта, отдел, врата, посока и резултат от всяко поднасяне",
+  "Eksport logu przejść (CSV)": "Експорт на журнала на преминаванията (CSV)",
+  "Za dużo wpisów do eksportu: {0} (najwyżej {1}) - zawęź okres w filtrach „Od dnia” / „Do dnia”": "Твърде много записи за експорт: {0} (най-много {1}) - стеснете периода с филтрите „От дата” / „До дата”",
+  "Nr wpisu": "Запис №",
+  "dostęp przyznany": "разрешен достъп",
+  "przed odbiciem wpisano kod: {0}": "код, въведен преди поднасянето: {0}"
  },
  "hu": {
   "(automatyczna)": "(automatikus)",
@@ -7202,6 +7220,12 @@
   "nazwa bez zmian ({0})": "a név változatlan ({0})",
   "ważność bez zmian ({0})": "az érvényesség változatlan ({0})",
   "karta {0}: {1}": "{0} kártya: {1}",
-  "arkusz": "munkalap"
+  "arkusz": "munkalap",
+  "Wszystkie wpisy z wybranymi filtrami (wszystkie strony): data, godzina, pracownik, nr karty, dział, drzwi, kierunek i wynik każdego odbicia": "A kiválasztott szűrőknek megfelelő összes bejegyzés (minden oldal): dátum, idő, dolgozó, kártyaszám, részleg, ajtó, irány és minden érintés eredménye",
+  "Eksport logu przejść (CSV)": "Áthaladási napló exportálása (CSV)",
+  "Za dużo wpisów do eksportu: {0} (najwyżej {1}) - zawęź okres w filtrach „Od dnia” / „Do dnia”": "Túl sok bejegyzés az exportáláshoz: {0} (legfeljebb {1}) - szűkítse az időszakot a „Kezdő nap” / „Záró nap” szűrőkkel",
+  "Nr wpisu": "Bejegyzés sorszáma",
+  "dostęp przyznany": "hozzáférés engedélyezve",
+  "przed odbiciem wpisano kod: {0}": "az érintés előtt beírt kód: {0}"
  }
 }

@@ -200,6 +200,23 @@ Uwagi:
 
 ## Funkcje
 
+### Nowe w 2.16.0
+
+- **Eksport logu przejść do CSV** (zakładka „Log przejść” → „⬇️ Eksport CSV” obok filtrów) — każde odbicie karty
+  lub breloka w osobnym wierszu: *Data*, *Godzina*, *Pracownik*, *Nr karty*, *Dział*, *Drzwi* (numer i nazwa),
+  *Kierunek* (wejście / wyjście / początek i koniec pracy przy odbiciach naprzemiennych / otwarcie z panelu / kod
+  z szyfratora), *Wynik* (dostęp przyznany / odmowa dostępu), *Status* (wpis kontrolera), *Uwagi* (powód odmowy,
+  kod wpisany przed odbiciem) i *Nr wpisu*. Plik obejmuje **wszystkie strony** logu z tymi samymi filtrami co
+  tabela (dział, pracownik, od dnia / do dnia), od najnowszych wpisów; przed eksportem panel pobiera nowe wpisy
+  z kontrolera.
+  - Działa **bez względu na ustawienia czasu pracy** w zakładce „Drzwi” — także gdy drzwi mają „Odbicie = wejście”
+    bez drzwi wyjścia (wtedy raport i eksport w „Czas pracy” są wyłączone, bo bez wyjścia nie da się policzyć
+    pobytu). Przydatne np. przy czytniku, którym pracownicy uruchamiają maszynę: plik mówi, kto i kiedy użył breloka.
+  - Plik `log-przejsc_<od>_<do>.csv` (bez filtra dat: `log-przejsc_RRRR-MM-DD.csv`), średnik, UTF-8 z BOM — otwiera
+    się wprost w Excelu; nagłówki i opisy w języku panelu. Najwyżej 200 000 wpisów w jednym pliku (przy większym
+    logu panel prosi o zawężenie okresu). Pobranie trafia do dziennika działań; wystarczy rola „podgląd”.
+  - Przykładowy plik z fikcyjnych danych demo: [docs/przyklad-log-przejsc.csv](docs/przyklad-log-przejsc.csv).
+
 ### Nowe w 2.15.1
 
 - Poprawka wyglądu karty „Import pracowników z pliku Excel”: przyciski „Wybierz plik...”, „Wzór pliku (Excel)” i wybór
@@ -750,7 +767,7 @@ interfejsu — bez niego panel działa po polsku).
 | `class AcbController` | protokół HTTP: logowanie, status, użytkownicy, drzwi, konfiguracja |
 | `discover()`, `_probe()`, `_port_open()`, `local_subnet()` | wyszukiwanie w sieci |
 | `connect()`, `require_active()`, `ACTIVE` | zarządzanie aktywnym kontrolerem |
-| `db()`, `departments()`, `swipe_sync_start()`, `log_local()`, `worktime()` | dane panelu: działy, kopia logu, czas pracy |
+| `db()`, `departments()`, `swipe_sync_start()`, `log_local()`, `log_csv()`, `worktime()` | dane panelu: działy, kopia logu (i jej eksport CSV), czas pracy |
 | `bulk_add_preview()`, `bulk_add_start()`, `people_assign_bulk()` | masowe dodawanie kart z listy i przypisanie wielu osób do działu |
 | `CONNS`, `current_controller()`, `_register()`, `connect()` | połączone kontrolery, kontroler oglądany w sesji |
 | `priv_parse()`, `card_validity()`, `card_block()` | uprawnienia kart WG: ważność i blokady |
